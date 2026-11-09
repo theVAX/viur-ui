@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest"
-import { createApp } from "vue"
+import { createApp, nextTick } from "vue"
 
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key) => key }) }))
 // The nested form needs a whole ViForm; the stub records what the widget hands over.
@@ -178,13 +178,43 @@ describe("phoneBone", () => {
     expect(el.querySelector("wa-select").getAttribute("disabled")).not.toBeNull()
   })
 
-  it("reports a shortened number", () => {
+  it("keeps a shortened number as typed and marks the field", async () => {
     const { el, changes } = mountWidget(PhoneBone, { value: "+49 89 1234567" }, {})
     const input = el.querySelector("wa-input")
     input.value = "089"
     input.dispatchEvent(new Event("change"))
-    // formatted for the selected country (DE)
-    expect(changes.at(-1)[1]).toBe("+49 089")
+    // not a valid number for the selected country (DE): formatting would make it look like one
+    expect(changes.at(-1)[1]).toBe("089")
+    await nextTick()
+    expect(input.getAttribute("data-user-invalid")).not.toBeNull()
+    expect(input.getAttribute("hint")).toBe("bones.phone.unreadable")
+  })
+
+  it("formats a valid number when the field is left", async () => {
+    const { el, changes } = mountWidget(PhoneBone, { value: "" }, {})
+    const input = el.querySelector("wa-input")
+    input.value = "0 23 01 - 94 67 666"
+    input.dispatchEvent(new Event("change"))
+    expect(changes.at(-1)[1]).toBe("+49 2301 9467666")
+    await nextTick()
+    expect(input.getAttribute("data-user-invalid")).toBeNull()
+  })
+
+  it("does not turn text into a number", () => {
+    const { el, changes } = mountWidget(PhoneBone, { value: "" }, {})
+    const input = el.querySelector("wa-input")
+    input.value = "Tel. 0231 1"
+    input.dispatchEvent(new Event("change"))
+    expect(changes.at(-1)[1]).toBe("Tel. 0231 1")
+  })
+
+  it("shows the expected format as placeholder", async () => {
+    const { el } = mountWidget(PhoneBone, { value: "" }, {})
+    await nextTick()
+    expect(el.querySelector("wa-input").getAttribute("placeholder")).toMatch(/^\+49 \d+ \d+$/)
+    const own = mountWidget(PhoneBone, { value: "" }, { params: { placeholder: "+49 2301 9467666" } })
+    await nextTick()
+    expect(own.el.querySelector("wa-input").getAttribute("placeholder")).toBe("+49 2301 9467666")
   })
 
   it("reports an empty number when only the dial code is left", () => {

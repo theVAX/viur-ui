@@ -26,7 +26,9 @@
       :required="
         boneState.bonestructure.required && !boneState.bonestructure.multiple && !boneState.bonestructure.languages
       "
-      :data-user-invalid="boneState.errorMessages.length === 0 ? undefined : true"
+      :placeholder="state.example"
+      :hint="state.unreadable ? t('bones.phone.unreadable', { example: state.example }) : undefined"
+      :data-user-invalid="boneState.errorMessages.length === 0 && !state.unreadable ? undefined : true"
       @change="changeEvent"
     ></wa-input>
   </div>
@@ -35,18 +37,22 @@
 <script setup>
 import { reactive, onMounted, inject, computed, watchEffect, ref } from "vue"
 import { useTimeoutFn } from "@vueuse/core"
+import { useI18n } from "vue-i18n"
 import Utils from "../utils.js"
 import jsonData from "../country_information.json"
 import parsePhoneNumber from "libphonenumber-js/min"
-import { AsYouType, validatePhoneNumberLength } from "libphonenumber-js/min"
+import { AsYouType, getExampleNumber, validatePhoneNumberLength } from "libphonenumber-js/min"
+import examples from "libphonenumber-js/mobile/examples"
 /**
  * Phone number input field with country code selection.
  *
  * Renders a `<wa-select>` for the country code (flag emoji) and a
  * `<wa-input type="tel">` for the actual number. The number is formatted and
- * normalized via `libphonenumber-js` while typing. The
- * default country code can be controlled via `boneState.bonestructure.default_country_code`
- * (default: `+49`).
+ * normalized via `libphonenumber-js` when the field is left. A number it cannot
+ * validate stays as typed and the field is marked. The placeholder shows the
+ * expected format (`boneState.params.placeholder`, else an example number of the
+ * selected country). The default country code can be controlled via
+ * `boneState.bonestructure.default_country_code` (default: `+49`).
  *
  * @displayName PhoneBone
  *
@@ -82,6 +88,7 @@ const emit = defineEmits([
   "change",
 ])
 
+const { t } = useI18n()
 const boneState = inject("boneState")
 const state = reactive({
   // parsePhoneNumber returns undefined for input it can't read: show that as typed
@@ -93,6 +100,11 @@ const state = reactive({
   loading: false,
   reference: computed(() => parsePhoneNumber(props.value, getCountry(state.dialCode))?.formatNational() ?? props.value),
   country: computed(() => getCountry(state.dialCode)),
+  // a hint on the format: the bone's own, else an example number of the selected country
+  example: computed(
+    () => boneState.params?.placeholder ?? getExampleNumber(state.country, examples)?.formatInternational() ?? ""
+  ),
+  unreadable: false,
   dialCode: "",
   countryInfo: [],
 })
@@ -104,12 +116,19 @@ function changeEvent(event) {
   const input = event.target.value?.trim()
   // only the dial code (e.g. after choosing a country) is no number yet
   if (!input || input === state.dialCode) {
+    state.unreadable = false
     emit("change", props.name, "", props.lang, props.index)
     return
   }
+  // parsePhoneNumber also reads text like "Tel. 0231 1"; formatting that would change it silently
   const number = parsePhoneNumber(input, state.country)
-  if (number) state.dialCode = "+" + number.countryCallingCode
-  emit("change", props.name, number ? new AsYouType().input(number.number) : input, props.lang, props.index)
+  state.unreadable = !number?.isValid()
+  if (state.unreadable) {
+    emit("change", props.name, input, props.lang, props.index)
+    return
+  }
+  state.dialCode = "+" + number.countryCallingCode
+  emit("change", props.name, new AsYouType().input(number.number), props.lang, props.index)
 }
 
 watchEffect(() => {

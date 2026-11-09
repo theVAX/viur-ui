@@ -27,6 +27,7 @@ export default {
     },
     phone: {
       placeholder: "Phone/Fax",
+      unreadable: "Not a valid phone number – please enter it like {example}",
     },
     password: {
       mismatch: "The passwords do not match.",

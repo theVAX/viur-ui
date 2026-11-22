@@ -46,7 +46,10 @@ export interface UserStore {
    * reported through `onAccountMismatch` ("identity").
    */
   fetchSelf: (options?: { expect?: string | null }) => Promise<UserSkelValues | null>
-  /** Throws `AccountMismatchError` and leaves the session as it is when the server refused for the account. */
+  /**
+   * Leaves the session as it is and throws when the server refused for the account: `AccountMismatchError` for
+   * the marker `mismatch`, a plain `HTTPError` for `required` (the core did not run the logout).
+   */
   logout: () => Promise<void>
   reset: () => void
   /**

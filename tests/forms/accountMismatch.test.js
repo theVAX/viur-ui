@@ -24,7 +24,7 @@ function jsonResponse(data, status = 200, marker = null) {
 
 let app = null
 
-async function mountForm(marker) {
+async function mountForm(marker, props = {}, errorHandler = null) {
   stubRefusal(marker) // before the mount: the form may load on mount
   vi.resetModules()
   const account = await import("../../src/request/index.js")
@@ -40,20 +40,27 @@ async function mountForm(marker) {
         module: "scheme",
         action: "edit",
         structure: { name: { type: "str", visible: true, params: {} } },
+        ...props,
         layout: vue.defineComponent({ setup: () => () => null }), // no bone widgets, they need Pinia
       }),
   })
+  if (errorHandler) app.config.errorHandler = errorHandler
   app.config.globalProperties.$t = (key) => key
-  app.mount(document.createElement("div"))
-  return { account, handler, form }
+  const el = document.createElement("div")
+  app.mount(el)
+  return { account, handler, form, el }
 }
 
 function stubRefusal(marker) {
   vi.stubGlobal(
     "fetch",
-    vi
-      .fn()
-      .mockImplementation(async (url) => (url.includes("/skey") ? jsonResponse(["sk"]) : jsonResponse({}, 412, marker)))
+    vi.fn().mockImplementation(async (url, opts) => {
+      if (url.includes("/skey")) return jsonResponse(["sk"])
+      // only the POST is refused; a multistep form loads its first step by GET on mount
+      if ((opts?.method ?? "GET") === "GET")
+        return jsonResponse({ version: 2, action: "edit", status: "init", data: {} })
+      return jsonResponse({}, 412, marker)
+    })
   )
 }
 
@@ -83,5 +90,22 @@ describe("a form refused for the account of its document", () => {
     expect(error).not.toBeInstanceOf(account.AccountMismatchError)
     await expect(form.value.submitStep()).resolves.toBeUndefined()
     expect(handler).not.toHaveBeenCalled()
+  })
+
+  it("the built-in next button swallows only this error: no unhandled error reaches Vue, the app is told once", async () => {
+    const errorHandler = vi.fn()
+    const { handler, el, form } = await mountForm("mismatch", { multistep: true }, errorHandler)
+    await vi.waitFor(() => expect(form.value.state.loading).toBe(false)) // the first step has loaded
+    const next = await vi.waitFor(() => {
+      const button = el.querySelector(".viform-actions wa-button[variant=brand]")
+      if (!button) throw new Error("no button yet")
+      return button
+    })
+    handler.mockClear()
+
+    next.dispatchEvent(new Event("click"))
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(errorHandler).not.toHaveBeenCalled()
   })
 })

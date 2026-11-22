@@ -169,7 +169,9 @@ describe("LoginScreen pins the account of the login answer", () => {
     expect(account.pageAccount()).toBe("a")
 
     await store.fetchSelf() // another caller asks view/self (answers "b") without knowing the login
-    await vi.waitFor(() => expect(handler).toHaveBeenCalled())
+    // both view/self calls report; the second one belongs to the end of onFormSuccess, wait for the whole chain
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(root.querySelector(".viform-succeed")).toBeNull())
     expect(account.pageAccount()).toBe("a")
     expect(handler).toHaveBeenCalledWith("identity", expect.objectContaining({ key: "b" }))
   })

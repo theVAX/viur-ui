@@ -118,6 +118,9 @@ export const useUserStore = defineStore("viurUser", () => {
     }
   }
 
+  /** A refusal for the account leaves the session as it is and throws: `AccountMismatchError` for the marker
+   *  `mismatch`, a plain `HTTPError` for `required` (the core did not run the logout). Any other failure clears
+   *  the session locally. */
   async function logout() {
     let follow = null
     try {

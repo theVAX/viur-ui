@@ -136,7 +136,7 @@
       <wa-button
         variant="brand"
         :loading="state.loading"
-        @click="submitStep"
+        @click="onNextClick"
       >
         {{ state.isLastStep ? effectiveSubmitLabel : effectiveNextLabel }}
       </wa-button>
@@ -560,6 +560,16 @@ async function submitStep() {
     // Invalid form (client-side) or a rejection/network error — sendData has
     // already surfaced it via state.errors / state.failed. Stay on the step.
     return
+  }
+}
+
+/** The built-in button has no caller to hand the refusal to: the app was told through `onAccountMismatch`
+ *  already, so only this error is swallowed. Callers of `submitStep` (expose, slot props) still get it. */
+async function onNextClick() {
+  try {
+    await submitStep()
+  } catch (error) {
+    if (!(error instanceof AccountMismatchError)) throw error
   }
 }
 

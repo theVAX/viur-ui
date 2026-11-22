@@ -1,6 +1,15 @@
 import { defineStore } from "pinia"
 import { reactive, computed } from "vue"
-import { createControllerFetch, resetState, useConfigStore } from "../request/index.js"
+import {
+  AccountMismatchError,
+  createControllerFetch,
+  isAccountMismatch,
+  pageAccount,
+  pinPageAccount,
+  reportAccountMismatch,
+  resetState,
+  useConfigStore,
+} from "../request/index.js"
 
 // --------------------------------------------------------------------------- //
 // User / session store (ViUR core 3.9, envelope v2)                           //
@@ -81,13 +90,22 @@ export const useUserStore = defineStore("viurUser", () => {
   }
 
   // ── session ──────────────────────────────────────────────────────────────────
-  async function fetchSelf() {
+  /** Load the session. After a login pass `expect`: the key the login answer named. That account, not whatever
+   *  `view/self` says a moment later, is the one this document belongs to (another tab may have logged in
+   *  between). A different answer is reported (`onAccountMismatch`, "identity") and set as the user anyway: the
+   *  app decides. */
+  async function fetchSelf({ expect } = {}) {
     state.status = "loading"
+    pinPageAccount(expect)
     try {
       // a 401 here is the normal "not logged in" answer — no feedback message
       const body = await apiRequest(userUrl("view/self"), { method: "GET", messages: false })
       state.user = body?.data ?? null
       state.status = state.user ? "authenticated" : "anonymous"
+      if (state.user) {
+        pinPageAccount(state.user.key)
+        if (state.user.key !== pageAccount()) reportAccountMismatch("identity", state.user)
+      }
       return state.user
     } catch (error) {
       // 401 → not logged in (the expected "anonymous" signal)
@@ -103,6 +121,9 @@ export const useUserStore = defineStore("viurUser", () => {
       const body = await apiRequest(userUrl("logout"), { method: "POST", secure: true })
       follow = body?.follow ?? null
     } catch (error) {
+      // the server refused for the account: this document is still logged in, so nothing is cleared here
+      // (the request layer has already reported it)
+      if (isAccountMismatch(error?.response)) throw new AccountMismatchError("logout refused", error.response)
       // clear the session locally regardless of a failed request
     }
     state.user = null
@@ -160,7 +181,7 @@ export const useUserStore = defineStore("viurUser", () => {
         data: { token },
       })
       if (body?.status === "success" || body?.action === "login_success") {
-        await fetchSelf()
+        await fetchSelf({ expect: body?.data?.key })
       }
       return body
     } catch (error) {

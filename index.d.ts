@@ -315,6 +315,8 @@ export declare class HTTPError extends Error {
   constructor(statusCode: number, statusText: string, message?: string, response?: Response | null)
 }
 
+export * from "./src/request/account"
+
 // ─── Skel Utilities ───────────────────────────────────────────────────────────
 
 export declare function downloadUrlFor(bone: any, thumbnail?: boolean, renderer?: string): string | null

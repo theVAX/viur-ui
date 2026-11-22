@@ -40,8 +40,13 @@ export interface UserStore {
   /** Short form of the name for UIs, "-" without a user. */
   shortName: string
   configure: (options?: { renderer?: string; googleClientId?: string | null }) => void
-  /** Load the session. Yields null if nobody is logged in (401). */
-  fetchSelf: () => Promise<UserSkelValues | null>
+  /**
+   * Load the session. Yields null if nobody is logged in (401). After a login pass `expect`, the key of the
+   * account the login answer named: it is the account of this document, `view/self` naming another one is
+   * reported through `onAccountMismatch` ("identity").
+   */
+  fetchSelf: (options?: { expect?: string | null }) => Promise<UserSkelValues | null>
+  /** Throws `AccountMismatchError` and leaves the session as it is when the server refused for the account. */
   logout: () => Promise<void>
   reset: () => void
   /**

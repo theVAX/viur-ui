@@ -34,6 +34,18 @@ export {
   notify,
 } from "./src/request/index.js"
 
+// The account this document was loaded for (X-VIUR-ACCOUNT)
+export {
+  ACCOUNT_HEADER,
+  ACCOUNT_MISMATCH,
+  pinPageAccount,
+  pageAccount,
+  setAccountHeader,
+  isAccountMismatch,
+  onAccountMismatch,
+  AccountMismatchError,
+} from "./src/request/account.js"
+
 // Theme (brand color from the configuration)
 export { useColorStore, hexToHsl, BRAND_LIGHTNESS } from "./src/theme/colorStore.js"
 

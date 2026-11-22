@@ -18,6 +18,17 @@ export {
   HTTPError,
   createControllerFetch,
 } from "./request.js"
+export {
+  ACCOUNT_HEADER,
+  ACCOUNT_MISMATCH,
+  pinPageAccount,
+  pageAccount,
+  setAccountHeader,
+  isAccountMismatch,
+  onAccountMismatch,
+  reportAccountMismatch,
+  AccountMismatchError,
+} from "./account.js"
 export { getCached, setCached, invalidateByKey, clearCache } from "./cache.js"
 export { skelDataToFormData, normalizeStructure } from "./skel.js"
 export { normalizeEnvelope, isEnvelopeV2, v1SelectionFollow } from "./envelope.js"

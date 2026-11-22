@@ -4,6 +4,7 @@ import { getCached, setCached, invalidateByKey, clearCache } from "./cache.js"
 import { normalizeStructure } from "./skel.js"
 import { normalizeEnvelope } from "./envelope.js"
 import { notify, requestMessage } from "./messageStore.js"
+import { AccountMismatchError, isAccountMismatch, reportAccountMismatch, setAccountHeader } from "./account.js"
 
 const controllerPath = (controller) => (Array.isArray(controller) ? controller.join(".") : controller)
 
@@ -562,7 +563,9 @@ export function createControllerFetch({
           const extraQs = query ? toSearchParams(query).toString() : ""
 
           options.method = method
-          options.headers = { ...options.headers, ...headers }
+          const requestHeaders = new Headers({ ...options.headers, ...headers })
+          setAccountHeader(requestHeaders, method)
+          options.headers = Object.fromEntries(requestHeaders.entries())
           if (mode) options.mode = mode
 
           if (method.toUpperCase() === "GET") {
@@ -609,6 +612,7 @@ export function createControllerFetch({
           return { url: postUrl, options }
         },
         onFetchError(ctx) {
+          if (isAccountMismatch(ctx.response)) reportAccountMismatch("refused", ctx.response)
           ctx.error = new HTTPError(ctx.response?.status, ctx.response?.statusText, ctx.error?.message, ctx.response)
           if (messages) {
             notify(requestMessage({ method, endpoint, module: controllerPath(controller), error: ctx.error }))
@@ -694,7 +698,18 @@ export async function uploadFile(
 ) {
   try {
     const _renderer = renderer ?? import.meta.env.VITE_DEFAULT_RENDERER ?? "json"
-    const fetchOpts = { credentials: "include", headers: { Accept: "application/json" }, method: "POST", signal }
+    const fetchOpts = { credentials: "include", method: "POST", signal }
+    const postHeaders = () => {
+      const headers = new Headers({ Accept: "application/json" })
+      setAccountHeader(headers, "POST")
+      return headers
+    }
+    /** A refusal for the account marker must reach the app, not vanish into a generic error. */
+    const failed = (response, message) => {
+      if (!isAccountMismatch(response)) return new Error(message)
+      reportAccountMismatch("refused", response)
+      return new AccountMismatchError(message, response)
+    }
 
     // Step 1: get upload URL
     const filedata = {
@@ -711,10 +726,11 @@ export async function uploadFile(
       create_url({ controller: "file", endpoint: "getUploadURL", renderer: _renderer, version }),
       {
         ...fetchOpts,
+        headers: postHeaders(),
         body: fd1,
       }
     )
-    if (!getUrlResp.ok) throw new Error(`getUploadURL failed: ${getUrlResp.status}`)
+    if (!getUrlResp.ok) throw failed(getUrlResp, `getUploadURL failed: ${getUrlResp.status}`)
     // Envelope-agnostic: v2 carries the payload in `data`, v1 in `values`.
     const getUrlData = normalizeEnvelope(await getUrlResp.json())
     const { uploadUrl, uploadKey } = getUrlData.data ?? getUrlData.values ?? {}
@@ -728,9 +744,10 @@ export async function uploadFile(
 
     const addResp = await fetch(create_url({ controller: "file", endpoint: "add", renderer: _renderer, version }), {
       ...fetchOpts,
+      headers: postHeaders(),
       body: fd3,
     })
-    if (!addResp.ok) throw new Error(`file/add failed: ${addResp.status}`)
+    if (!addResp.ok) throw failed(addResp, `file/add failed: ${addResp.status}`)
     const addData = normalizeEnvelope(await addResp.json())
     if (addData.status !== "success") throw new Error(`Upload failed: ${JSON.stringify(addData)}`)
     return addData.data ?? addData.values

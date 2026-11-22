@@ -302,11 +302,12 @@ function loadAdminConfig() {
   return configStore.fetchConfig({ user: store.state.user }).catch(() => null)
 }
 
-async function onFormSuccess() {
+/** `answer` is the success answer of the login; its entity is the account this document now belongs to. */
+async function onFormSuccess(answer) {
   try {
     // the login resets the server session: skeys fetched before it are void
     await resetState().catch(() => null)
-    await store.fetchSelf()
+    await store.fetchSelf({ expect: answer?.data?.key })
     await loadAdminConfig()
   } finally {
     emit("success", store.state.user)
@@ -454,7 +455,7 @@ async function submitClassic() {
 
 async function onClassicAnswer(body) {
   const action = body?.["action"]
-  if (action === "login_success") return finishClassic()
+  if (action === "login_success") return finishClassic(body)
   // new password is set — continue with the login
   if (action === "pwrecover_success") return showStart()
   if (action === "select_secondfactor_provider") {
@@ -470,10 +471,10 @@ async function onClassicAnswer(body) {
   }
 }
 
-async function finishClassic() {
+async function finishClassic(answer) {
   state.view = "done"
   try {
-    await onFormSuccess()
+    await onFormSuccess(answer)
   } finally {
     // no session after all: back to the beginning instead of a dead end
     if (!store.isLoggedIn) {

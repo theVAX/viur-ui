@@ -6,11 +6,18 @@ import { resetState } from "../../src/request/request.js"
 
 // Only the start of the login is of interest here: which branch the screen
 // renders after GET /user/login. The multistep form is stubbed.
+// A test can make the stub succeed (button) or answer a classic step (sendData) with `formAnswer.body`.
+const formAnswer = vi.hoisted(() => ({ body: null }))
 vi.mock("../../src/forms/ViForm.vue", () => ({
   default: defineComponent({
     name: "ViForm",
-    setup() {
-      return () => h("div", { class: "viform-stub" })
+    emits: ["success"],
+    setup(_props, { emit, expose }) {
+      expose({ sendData: async () => ({ data: { value: formAnswer.body } }) })
+      return () =>
+        h("div", { class: "viform-stub" }, [
+          h("button", { class: "viform-succeed", onClick: () => emit("success", formAnswer.body) }),
+        ])
     },
   }),
 }))
@@ -101,5 +108,79 @@ describe("LoginScreen start", () => {
 
     await vi.waitFor(() => expect(root.querySelector(".viform-stub")).not.toBeNull())
     expect(root.textContent).not.toContain("login.unavailable")
+  })
+})
+
+// The account of the login answer is the account of the document - whatever view/self says afterwards.
+describe("LoginScreen pins the account of the login answer", () => {
+  const CHOOSER = {
+    action: "select_authentication_provider",
+    values: {},
+    structure: { provider: { type: "select", values: { "/json/user/auth_userpassword/login": "Password" } } },
+    errors: [],
+  }
+  const STEP = { action: "edit", values: {}, structure: {}, errors: [] }
+  const selfAs = (key) => jsonResponse({ version: 2, action: "view", status: "success", data: { key }, errors: [] })
+
+  /** Everything afresh: the pinned account is module state. */
+  async function mountFresh(loginResponse) {
+    vi.resetModules()
+    const vue = await import("vue")
+    const pinia = await import("pinia")
+    const account = await import("../../src/request/account.js")
+    const { default: Screen } = await import("../../src/user/LoginScreen.vue")
+    let loggedIn = false
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url) => {
+        url = String(url)
+        if (url.includes("/skey")) return jsonResponse(["sk1", "sk2"])
+        if (url.includes("/user/view/self")) return loggedIn ? selfAs("b") : jsonResponse({}, 401)
+        if (url.includes("/auth_userpassword/login")) return jsonResponse(STEP)
+        if (url.includes("/user/login")) return loginResponse()
+        return jsonResponse({}, 404)
+      })
+    )
+    const handler = vi.fn()
+    account.onAccountMismatch(handler)
+    const instance = pinia.createPinia()
+    pinia.setActivePinia(instance)
+    el = document.createElement("div")
+    document.body.appendChild(el)
+    app = vue.createApp(Screen, { googleClientId: false })
+    app.use(instance)
+    app.mount(el)
+    return {
+      account,
+      handler,
+      root: el,
+      login: () => (loggedIn = true),
+      store: (await import("../../src/user/store.js")).useUserStore(),
+    }
+  }
+
+  it.each([
+    [
+      "form",
+      () => jsonResponse(V2_LOGIN),
+      ".viform-succeed",
+      { version: 2, action: "login", status: "success", data: { key: "a" } },
+    ],
+    [
+      "classic chain",
+      () => jsonResponse(CHOOSER),
+      ".viur-login wa-button[variant=brand]",
+      { action: "login_success", data: { key: "a" }, errors: [] },
+    ],
+  ])("through the %s", async (_way, loginResponse, trigger, answer) => {
+    const { account, handler, root, login, store } = await mountFresh(loginResponse)
+    await vi.waitFor(() => expect(root.querySelector(trigger)).not.toBeNull())
+    formAnswer.body = answer
+    login()
+    root.querySelector(trigger).dispatchEvent(new Event("click"))
+
+    await vi.waitFor(() => expect(store.state.user?.key).toBe("b"))
+    expect(account.pageAccount()).toBe("a")
+    expect(handler).toHaveBeenCalledExactlyOnceWith("identity", expect.objectContaining({ key: "b" }))
   })
 })

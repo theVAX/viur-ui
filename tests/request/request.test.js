@@ -1062,7 +1062,8 @@ describe("createControllerFetch options", () => {
     await waitUntilFinished(result)
 
     const [, options] = fetchMock.mock.calls.find(([u]) => u.includes("/edit"))
-    expect(options.headers["X-Custom"]).toBe("test-value")
+    // the request layer hands the headers on lower-cased (via Headers); fetch treats names case-insensitively
+    expect(new Headers(options.headers).get("X-Custom")).toBe("test-value")
   })
 
   it("mode: sets fetch mode option", async () => {
@@ -1345,5 +1346,116 @@ describe("useListFetch — superseded runs do not write", () => {
 
     expect(list.data.value).toEqual([{ key: "b1" }])
     expect(list.error.value).toBeNull()
+  })
+})
+
+// ─── the account of the document ──────────────────────────────────────────────
+// The pinned account is module state: request layer and account module are loaded afresh per test.
+
+describe("account of the document", () => {
+  let request
+  let account
+
+  const refused = (marker = "mismatch") => {
+    const res = jsonResponse({}, 412)
+    res.headers = { get: (k) => (k.toLowerCase() === "x-viur-account" ? marker : null) }
+    return res
+  }
+  // the headers of the call to `part`, as fetch reads them (names are case-insensitive)
+  const sent = (fetchMock, part) => new Headers(callTo(fetchMock, part)[1].headers)
+  const callTo = (fetchMock, part) => fetchMock.mock.calls.find(([u]) => String(u).includes(part))
+
+  beforeEach(async () => {
+    vi.resetModules()
+    account = await import("../../src/request/account.js")
+    request = await import("../../src/request/request.js")
+    globalThis.indexedDB = new IDBFactory()
+    await request.resetState()
+  })
+
+  it("a secure POST carries the pinned account; GET and skey requests do not", async () => {
+    account.pinPageAccount("a")
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      if (url.includes("/skey")) return jsonResponse(["sk"])
+      return jsonResponse({ action: "editSuccess", values: {} })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    await request.useEditFetch("items", "/", {}, { immediate: false }).execute()
+    await request.useViewFetch("items", "/", { key: "k" }, { immediate: false }).execute()
+
+    expect(sent(fetchMock, "/items/edit").get("X-VIUR-ACCOUNT")).toBe("a")
+    expect(sent(fetchMock, "/items/view").has("X-VIUR-ACCOUNT")).toBe(false)
+    expect(sent(fetchMock, "/skey").has("X-VIUR-ACCOUNT")).toBe(false)
+    // the other headers survive the detour through Headers
+    expect(sent(fetchMock, "/items/edit").get("Accept")).toBe("application/json")
+  })
+
+  it("a refused POST reaches the mismatch handler and still rejects with HTTPError", async () => {
+    account.pinPageAccount("a")
+    const handler = vi.fn()
+    account.onAccountMismatch(handler)
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url) => (url.includes("/skey") ? jsonResponse(["sk"]) : refused()))
+    )
+
+    const result = request.useEditFetch("items", "/", {}, { immediate: false })
+    await expect(result.execute()).rejects.toBeInstanceOf(request.HTTPError)
+    expect(handler).toHaveBeenCalledExactlyOnceWith("refused", expect.objectContaining({ status: 412 }))
+  })
+
+  it("a 412 without the marker does not reach the handler", async () => {
+    const handler = vi.fn()
+    account.onAccountMismatch(handler)
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url) => (url.includes("/skey") ? jsonResponse(["sk"]) : refused("required")))
+    )
+
+    await expect(request.useEditFetch("items", "/", {}, { immediate: false }).execute()).rejects.toThrow()
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it("resetState keeps the pinned account", async () => {
+    account.pinPageAccount("a")
+    await request.resetState()
+    expect(account.pageAccount()).toBe("a")
+  })
+
+  describe("uploadFile", () => {
+    const uploadUrl = "https://storage.example.com/upload"
+    function uploadFetch({ failAt = null } = {}) {
+      const fetchMock = vi.fn().mockImplementation(async (url) => {
+        if (url.includes("/skey")) return jsonResponse(["sk1", "sk2", "sk3", "sk4"])
+        if (url.includes("/getUploadURL"))
+          return failAt === "getUploadURL" ? refused() : jsonResponse({ values: { uploadUrl, uploadKey: "k" } })
+        if (url.includes("/file/add"))
+          return failAt === "add" ? refused() : jsonResponse({ action: "addSuccess", values: {} })
+        return { ok: true, status: 200, json: () => Promise.resolve(null) }
+      })
+      vi.stubGlobal("fetch", fetchMock)
+      return fetchMock
+    }
+
+    it("names the account on getUploadURL and file/add, not on the storage upload", async () => {
+      account.pinPageAccount("a")
+      const fetchMock = uploadFetch()
+      await request.uploadFile(new File(["x"], "x.txt"))
+
+      expect(sent(fetchMock, "/getUploadURL").get("X-VIUR-ACCOUNT")).toBe("a")
+      expect(sent(fetchMock, "/file/add").get("X-VIUR-ACCOUNT")).toBe("a")
+      expect(callTo(fetchMock, uploadUrl)[1].headers).toBeUndefined()
+    })
+
+    it.each([["getUploadURL"], ["add"]])("reports a refusal of %s and throws AccountMismatchError", async (failAt) => {
+      account.pinPageAccount("a")
+      const handler = vi.fn()
+      account.onAccountMismatch(handler)
+      uploadFetch({ failAt })
+
+      await expect(request.uploadFile(new File(["x"], "x.txt"))).rejects.toBeInstanceOf(account.AccountMismatchError)
+      expect(handler).toHaveBeenCalledExactlyOnceWith("refused", expect.objectContaining({ status: 412 }))
+    })
   })
 })

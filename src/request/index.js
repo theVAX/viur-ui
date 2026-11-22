@@ -21,10 +21,12 @@ export {
 export {
   ACCOUNT_HEADER,
   ACCOUNT_MISMATCH,
+  ACCOUNT_REQUIRED,
   pinPageAccount,
   pageAccount,
   setAccountHeader,
   isAccountMismatch,
+  isAccountRefusal,
   onAccountMismatch,
   reportAccountMismatch,
   AccountMismatchError,

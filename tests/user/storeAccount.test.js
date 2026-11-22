@@ -118,6 +118,16 @@ describe("account of the document", () => {
     expect(store.state.user.key).toBe("b")
   })
 
+  it("a user without a key neither pins nor reports an identity mismatch", async () => {
+    const { request, handler, store } = await load()
+    stubServer({ self: () => jsonResponse(envelope({ name: "keyless" })) })
+    await store.fetchSelf()
+
+    expect(request.pageAccount()).toBeNull()
+    expect(handler).not.toHaveBeenCalled()
+    expect(store.state.user.name).toBe("keyless")
+  })
+
   it("no POST of the request layer carries an account before one is pinned", async () => {
     const { request } = await load()
     const fetchMock = stubServer({ self: () => jsonResponse({}, 401) })
@@ -152,14 +162,38 @@ describe("logout", () => {
     expect(store.state.status).toBe("anonymous")
   })
 
-  it("a 412 without the marker is no account refusal", async () => {
-    const { handler, store } = await load()
+  it("a logout the core did not run ('required') leaves the session as it is", async () => {
+    const { request, handler, store } = await load()
     stubServer({ self: () => jsonResponse(envelope(A)), logout: () => refused("required") })
+    await store.fetchSelf()
+
+    await expect(store.logout()).rejects.toBeInstanceOf(request.HTTPError)
+    expect(store.state.user.key).toBe("a")
+    expect(store.state.status).toBe("authenticated")
+    expect(handler).not.toHaveBeenCalled() // no mismatch, only a refusal
+  })
+
+  it("a 412 without any marker still clears the session locally", async () => {
+    const { store } = await load()
+    stubServer({ self: () => jsonResponse(envelope(A)), logout: () => jsonResponse({}, 412) })
     await store.fetchSelf()
     await store.logout()
 
     expect(store.state.status).toBe("anonymous")
-    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it("a throwing hook neither replaces the error nor clears the session", async () => {
+    const { request, store } = await load()
+    vi.spyOn(console, "error").mockImplementation(() => null)
+    request.onAccountMismatch(() => {
+      throw new Error("app bug")
+    })
+    stubServer({ self: () => jsonResponse(envelope(A)), logout: () => refused() })
+    await store.fetchSelf()
+
+    await expect(store.logout()).rejects.toBeInstanceOf(request.AccountMismatchError)
+    expect(store.state.user.key).toBe("a")
+    expect(store.state.status).toBe("authenticated")
   })
 
   it("logout keeps the pinned account", async () => {

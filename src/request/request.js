@@ -4,7 +4,20 @@ import { getCached, setCached, invalidateByKey, clearCache } from "./cache.js"
 import { normalizeStructure } from "./skel.js"
 import { normalizeEnvelope } from "./envelope.js"
 import { notify, requestMessage } from "./messageStore.js"
+import { HTTPError } from "./errors.js"
 import { AccountMismatchError, isAccountMismatch, reportAccountMismatch, setAccountHeader } from "./account.js"
+
+export { HTTPError }
+
+/** Merge header sources (plain objects, `Headers`, or nothing) into one `Headers`; later sources win. */
+function mergeHeaders(...sources) {
+  const merged = new Headers()
+  for (const source of sources) {
+    const entries = source instanceof Headers ? source.entries() : Object.entries(source ?? {})
+    for (const [name, value] of entries) merged.set(name, value)
+  }
+  return merged
+}
 
 const controllerPath = (controller) => (Array.isArray(controller) ? controller.join(".") : controller)
 
@@ -25,15 +38,6 @@ function toSearchParams(params) {
     Array.isArray(v) ? v.forEach((item) => qs.append(k, item)) : qs.append(k, v)
   }
   return qs
-}
-
-export class HTTPError extends Error {
-  constructor(statusCode, statusText, message, response = null) {
-    super(message || statusText)
-    this.statusCode = statusCode
-    this.statusText = statusText
-    this.response = response
-  }
 }
 
 /**
@@ -553,6 +557,9 @@ export function createControllerFetch({
       },
       options: {
         async beforeFetch({ options, url, cancel }) {
+          // useFetch keeps the response of an earlier execute(): a network error of this call must not be
+          // classified (or reported) by the status of that old one
+          fetchReturn.response.value = null
           let skeyToken = null
           try {
             skeyToken = secure ? ctxSkey || (await fetchSkeyToken(renderer)) : null
@@ -563,7 +570,7 @@ export function createControllerFetch({
           const extraQs = query ? toSearchParams(query).toString() : ""
 
           options.method = method
-          const requestHeaders = new Headers({ ...options.headers, ...headers })
+          const requestHeaders = mergeHeaders(options.headers, headers)
           setAccountHeader(requestHeaders, method)
           options.headers = Object.fromEntries(requestHeaders.entries())
           if (mode) options.mode = mode
@@ -612,8 +619,17 @@ export function createControllerFetch({
           return { url: postUrl, options }
         },
         onFetchError(ctx) {
-          if (isAccountMismatch(ctx.response)) reportAccountMismatch("refused", ctx.response)
-          ctx.error = new HTTPError(ctx.response?.status, ctx.response?.statusText, ctx.error?.message, ctx.response)
+          if (isAccountMismatch(ctx.response)) {
+            reportAccountMismatch("refused", ctx.response)
+            ctx.error = new AccountMismatchError(
+              ctx.response.status,
+              ctx.response.statusText,
+              ctx.error?.message,
+              ctx.response
+            )
+          } else {
+            ctx.error = new HTTPError(ctx.response?.status, ctx.response?.statusText, ctx.error?.message, ctx.response)
+          }
           if (messages) {
             notify(requestMessage({ method, endpoint, module: controllerPath(controller), error: ctx.error }))
           }
@@ -708,7 +724,7 @@ export async function uploadFile(
     const failed = (response, message) => {
       if (!isAccountMismatch(response)) return new Error(message)
       reportAccountMismatch("refused", response)
-      return new AccountMismatchError(message, response)
+      return new AccountMismatchError(response.status, response.statusText, message, response)
     }
 
     // Step 1: get upload URL

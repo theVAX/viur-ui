@@ -36,7 +36,7 @@ describe("setAccountHeader", () => {
     const post = new Headers()
     expect(account.setAccountHeader(post, "POST")).toBe(true)
     expect(post.get("X-VIUR-ACCOUNT")).toBe("a")
-    for (const method of ["GET", "HEAD", "get"]) {
+    for (const method of ["GET", "HEAD", "get", "PUT", "DELETE"]) {
       const headers = new Headers()
       expect(account.setAccountHeader(headers, method)).toBe(false)
       expect(headers.has("X-VIUR-ACCOUNT")).toBe(false)
@@ -74,7 +74,25 @@ describe("isAccountMismatch", () => {
   })
 })
 
+describe("isAccountRefusal", () => {
+  it("covers both markers of the core, and only with status 412", () => {
+    expect(account.isAccountRefusal(response(412, "mismatch"))).toBe(true)
+    expect(account.isAccountRefusal(response(412, "required"))).toBe(true)
+    expect(account.isAccountRefusal(response(412, "other"))).toBe(false)
+    expect(account.isAccountRefusal(response(412))).toBe(false)
+    expect(account.isAccountRefusal(response(403, "required"))).toBe(false)
+  })
+})
+
 describe("onAccountMismatch", () => {
+  it("a throwing handler does not break the request layer", () => {
+    vi.spyOn(console, "error").mockImplementation(() => null)
+    account.onAccountMismatch(() => {
+      throw new Error("app bug")
+    })
+    expect(() => account.reportAccountMismatch("refused", {})).not.toThrow()
+  })
+
   it("reports to the last registered handler only", () => {
     const first = vi.fn()
     const second = vi.fn()
@@ -91,10 +109,12 @@ describe("onAccountMismatch", () => {
 })
 
 describe("AccountMismatchError", () => {
-  it("is an Error that carries the refused response", () => {
+  it("is an HTTPError that carries the refused response", async () => {
+    const { HTTPError } = await import("../../src/request/request.js")
     const res = response(412, "mismatch")
-    const error = new account.AccountMismatchError("refused", res)
-    expect(error).toBeInstanceOf(Error)
+    const error = new account.AccountMismatchError(412, "Precondition Failed", "refused", res)
+    expect(error).toBeInstanceOf(HTTPError)
+    expect(error.statusCode).toBe(412)
     expect(error.name).toBe("AccountMismatchError")
     expect(error.response).toBe(res)
   })

@@ -1,9 +1,8 @@
 import { defineStore } from "pinia"
 import { reactive, computed } from "vue"
 import {
-  AccountMismatchError,
   createControllerFetch,
-  isAccountMismatch,
+  isAccountRefusal,
   pageAccount,
   pinPageAccount,
   reportAccountMismatch,
@@ -90,7 +89,11 @@ export const useUserStore = defineStore("viurUser", () => {
   }
 
   // ── session ──────────────────────────────────────────────────────────────────
-  /** Load the session. After a login pass `expect`: the key the login answer named. That account, not whatever
+  /** A page belongs to one account. After a login as another account in the same document viur-ui reports
+   *  `identity` and the core refuses its POSTs; the app must load a new document. Before the first pin, POSTs go
+   *  out without the header (unbound). The login answer must carry the account key in `data.key`.
+   *
+   *  Load the session. After a login pass `expect`: the key the login answer named. That account, not whatever
    *  `view/self` says a moment later, is the one this document belongs to (another tab may have logged in
    *  between). A different answer is reported (`onAccountMismatch`, "identity") and set as the user anyway: the
    *  app decides. */
@@ -102,7 +105,7 @@ export const useUserStore = defineStore("viurUser", () => {
       const body = await apiRequest(userUrl("view/self"), { method: "GET", messages: false })
       state.user = body?.data ?? null
       state.status = state.user ? "authenticated" : "anonymous"
-      if (state.user) {
+      if (state.user?.key) {
         pinPageAccount(state.user.key)
         if (state.user.key !== pageAccount()) reportAccountMismatch("identity", state.user)
       }
@@ -121,9 +124,9 @@ export const useUserStore = defineStore("viurUser", () => {
       const body = await apiRequest(userUrl("logout"), { method: "POST", secure: true })
       follow = body?.follow ?? null
     } catch (error) {
-      // the server refused for the account: this document is still logged in, so nothing is cleared here
-      // (the request layer has already reported it)
-      if (isAccountMismatch(error?.response)) throw new AccountMismatchError("logout refused", error.response)
+      // the server refused for the account (mismatch, or `required`): the logout did not run, so this document
+      // is still logged in and nothing is cleared (the request layer has already reported a mismatch)
+      if (isAccountRefusal(error?.response)) throw error
       // clear the session locally regardless of a failed request
     }
     state.user = null

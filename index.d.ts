@@ -315,7 +315,19 @@ export declare class HTTPError extends Error {
   constructor(statusCode: number, statusText: string, message?: string, response?: Response | null)
 }
 
-export * from "./src/request/account"
+export {
+  ACCOUNT_HEADER,
+  ACCOUNT_MISMATCH,
+  ACCOUNT_REQUIRED,
+  pinPageAccount,
+  pageAccount,
+  setAccountHeader,
+  isAccountMismatch,
+  isAccountRefusal,
+  onAccountMismatch,
+  AccountMismatchError,
+} from "./src/request/account"
+export type { AccountMismatchReason, AccountMismatchHandler } from "./src/request/account"
 
 // ─── Skel Utilities ───────────────────────────────────────────────────────────
 

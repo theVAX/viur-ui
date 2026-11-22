@@ -159,6 +159,21 @@ describe("LoginScreen pins the account of the login answer", () => {
     }
   }
 
+  it("pins the account of the form answer before the first await, so a parallel view/self cannot pin another", async () => {
+    const { account, handler, root, login, store } = await mountFresh(() => jsonResponse(V2_LOGIN))
+    await vi.waitFor(() => expect(root.querySelector(".viform-succeed")).not.toBeNull())
+    formAnswer.body = { version: 2, action: "login", status: "success", data: { key: "a" } }
+    login()
+    root.querySelector(".viform-succeed").dispatchEvent(new Event("click"))
+    // nothing has been awaited yet: the window between the login answer and the pin is closed
+    expect(account.pageAccount()).toBe("a")
+
+    await store.fetchSelf() // another caller asks view/self (answers "b") without knowing the login
+    await vi.waitFor(() => expect(handler).toHaveBeenCalled())
+    expect(account.pageAccount()).toBe("a")
+    expect(handler).toHaveBeenCalledWith("identity", expect.objectContaining({ key: "b" }))
+  })
+
   it.each([
     [
       "form",

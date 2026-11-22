@@ -38,10 +38,12 @@ export {
 export {
   ACCOUNT_HEADER,
   ACCOUNT_MISMATCH,
+  ACCOUNT_REQUIRED,
   pinPageAccount,
   pageAccount,
   setAccountHeader,
   isAccountMismatch,
+  isAccountRefusal,
   onAccountMismatch,
   AccountMismatchError,
 } from "./src/request/account.js"

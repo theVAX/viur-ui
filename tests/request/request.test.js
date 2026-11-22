@@ -1401,7 +1401,8 @@ describe("account of the document", () => {
     )
 
     const result = request.useEditFetch("items", "/", {}, { immediate: false })
-    await expect(result.execute()).rejects.toBeInstanceOf(request.HTTPError)
+    await expect(result.execute()).rejects.toBeInstanceOf(account.AccountMismatchError)
+    expect(result.error.value).toBeInstanceOf(request.HTTPError)
     expect(handler).toHaveBeenCalledExactlyOnceWith("refused", expect.objectContaining({ status: 412 }))
   })
 
@@ -1415,6 +1416,44 @@ describe("account of the document", () => {
 
     await expect(request.useEditFetch("items", "/", {}, { immediate: false }).execute()).rejects.toThrow()
     expect(handler).not.toHaveBeenCalled()
+  })
+
+  it("a stale response of an earlier call is not classified again after a network error", async () => {
+    account.pinPageAccount("a")
+    const handler = vi.fn()
+    account.onAccountMismatch(handler)
+    let calls = 0
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url) => {
+        if (url.includes("/skey")) return jsonResponse(["sk1", "sk2"])
+        if (++calls === 1) return refused()
+        throw new TypeError("network down")
+      })
+    )
+
+    const result = request.useEditFetch("items", "/", {}, { immediate: false })
+    await expect(result.execute()).rejects.toBeInstanceOf(account.AccountMismatchError)
+    await expect(result.execute()).rejects.toBeInstanceOf(request.HTTPError)
+    expect(result.error.value).not.toBeInstanceOf(account.AccountMismatchError)
+    expect(handler).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps every header of a Headers object passed to a request", async () => {
+    account.pinPageAccount("a")
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      if (url.includes("/skey")) return jsonResponse(["sk"])
+      return jsonResponse({ action: "editSuccess", values: {} })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    const headers = new Headers({ "X-Custom": "one", "X-Other": "two", "x-viur-account": "zzz" })
+
+    await request.useEditFetch("items", "/", {}, { immediate: false, headers }).execute()
+
+    const sentHeaders = sent(fetchMock, "/items/edit")
+    expect(sentHeaders.get("X-Custom")).toBe("one")
+    expect(sentHeaders.get("X-Other")).toBe("two")
+    expect(sentHeaders.get("X-VIUR-ACCOUNT")).toBe("a")
   })
 
   it("resetState keeps the pinned account", async () => {
@@ -1454,7 +1493,9 @@ describe("account of the document", () => {
       account.onAccountMismatch(handler)
       uploadFetch({ failAt })
 
-      await expect(request.uploadFile(new File(["x"], "x.txt"))).rejects.toBeInstanceOf(account.AccountMismatchError)
+      const upload = request.uploadFile(new File(["x"], "x.txt"))
+      await expect(upload).rejects.toBeInstanceOf(account.AccountMismatchError)
+      await expect(upload).rejects.toBeInstanceOf(request.HTTPError)
       expect(handler).toHaveBeenCalledExactlyOnceWith("refused", expect.objectContaining({ status: 412 }))
     })
   })

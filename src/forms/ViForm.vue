@@ -147,7 +147,7 @@
 <script setup>
 import { useI18n } from "vue-i18n"
 import { useFormUtils } from "./utils.js"
-import { v1SelectionFollow } from "../request/index.js"
+import { v1SelectionFollow, AccountMismatchError } from "../request/index.js"
 import { reactive, watch, onBeforeMount, onMounted, onBeforeUnmount, computed, provide, inject, ref } from "vue"
 import { useDebounceFn } from "@vueuse/core"
 import LayoutCategory from "./layouts/LayoutCategory.vue"
@@ -555,6 +555,8 @@ async function submitStep() {
     }
     return data
   } catch (error) {
+    // A refusal for the account of the document goes to the caller: the app must not take it for an invalid step.
+    if (error instanceof AccountMismatchError) throw error
     // Invalid form (client-side) or a rejection/network error — sendData has
     // already surfaced it via state.errors / state.failed. Stay on the step.
     return

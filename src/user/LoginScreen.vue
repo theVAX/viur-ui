@@ -201,6 +201,7 @@ import { useUserStore } from "./store.js"
 import { useConfigStore } from "../request/configStore.js"
 import { normalizeStructure } from "../request/skel.js"
 import { resetState } from "../request/request.js"
+import { pinPageAccount } from "../request/account.js"
 import { renderGoogleButton } from "./google.js"
 
 /** Image setting → url, as the old admin resolved them: absolute urls stay,
@@ -304,6 +305,8 @@ function loadAdminConfig() {
 
 /** `answer` is the success answer of the login; its entity is the account this document now belongs to. */
 async function onFormSuccess(answer) {
+  // pin before the first await: until then a POST would go out unbound, and a parallel view/self could pin another
+  pinPageAccount(answer?.data?.key)
   try {
     // the login resets the server session: skeys fetched before it are void
     await resetState().catch(() => null)

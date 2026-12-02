@@ -1,6 +1,6 @@
 import { ref, computed, watch } from "vue"
 import { createFetch } from "@vueuse/core"
-import { getCached, setCached, addCachedStructure, invalidateByKey, clearCache } from "./cache.js"
+import { getCached, setCached, invalidateByKey, clearCache } from "./cache.js"
 import { normalizeStructure } from "./skel.js"
 import { normalizeEnvelope } from "./envelope.js"
 import { notify, requestMessage } from "./messageStore.js"
@@ -166,11 +166,6 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
     // structure round trip and would then write into the already cleared state.
     let _generation = 0
 
-    // IndexedDB cannot clone a reactive proxy; the structure is plain JSON
-    function _plainStructure() {
-      return JSON.parse(JSON.stringify(structure.value))
-    }
-
     function _buildUrl() {
       const full = url ?? create_url({ controller, endpoint: group ? `list/${group}` : "list", renderer, version })
       // a custom url may carry a query and a fragment of its own: merge, don't append blindly
@@ -248,13 +243,8 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
                 if (hit.structure) structure.value = normalizeStructure(hit.structure)
                 else {
                   try {
+                    // no cache write here; _fetchStructure swallows its own failures
                     await _fetchStructure(_generation)
-                    // keep it with the entry (TTL untouched) so the next reader needs no network
-                    if (Object.keys(structure.value).length) {
-                      await addCachedStructure(url, _plainStructure()).catch((error) => {
-                        throw error
-                      })
-                    }
                   } catch (error) {
                     throw error
                   }
@@ -300,10 +290,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
           data.value = _isNext ? data.value.concat(list) : list
           if (cached && !_isNext) {
             const entityKeys = list.map((s) => s.key).filter(Boolean)
-            const entry = Object.keys(structure.value).length
-              ? { ...responseData, structure: _plainStructure() }
-              : responseData
-            await setCached(ctx.url ?? listUrl.value, entry, entityKeys).catch((error) => {
+            await setCached(ctx.url ?? listUrl.value, responseData, entityKeys).catch((error) => {
               throw error
             })
           }

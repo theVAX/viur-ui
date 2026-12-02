@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest"
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb"
+import { IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb"
 import {
   useListFetch,
   useListFetchAll,
@@ -208,61 +208,82 @@ describe("useListFetch", () => {
     expect(fetchMock.mock.calls.some(([u]) => u.includes("/structure"))).toBe(false)
   })
 
-  it("structure holds on cache hits written by a caller with the other setting", async () => {
-    const struct = { name: { type: "str" } }
-    // [writer, reader, expected network requests of the reader]
-    for (const [writer, reader, structureCalls] of [
-      [false, true, 1], // entry has no structure: fetched once, then kept with the entry
-      [true, true, 0], // writer stored its structure with the entry
-      [true, false, 0],
-    ]) {
-      await clearCache()
-      const fetchMock = makeFetch({ skellist: [{ key: "c1" }], viewSkel: struct })
-      vi.stubGlobal("fetch", fetchMock)
-      const opts = { immediate: false, cached: true, ttl: 3600 }
-
-      await useListFetch("items", { ...opts, structure: writer }).execute()
-      fetchMock.mockClear()
-      const r2 = useListFetch("items", { ...opts, structure: reader })
-      await r2.execute()
-
-      expect(r2.data.value).toEqual([{ key: "c1" }])
-      expect(fetchMock.mock.calls.some(([u]) => u.includes("/list"))).toBe(false)
-      expect(fetchMock.mock.calls.filter(([u]) => u.includes("/structure")).length).toBe(structureCalls)
-      expect(Object.keys(r2.structure.value)).toEqual(reader ? ["name"] : [])
-
-      // a further reader never needs the network
-      fetchMock.mockClear()
-      const r3 = useListFetch("items", { ...opts, structure: true })
-      await r3.execute()
-      expect(fetchMock).not.toHaveBeenCalled()
-      expect(Object.keys(r3.structure.value)).toEqual(["name"])
-    }
-  })
-
-  it("serves an inline pair-list structure from the cache without network", async () => {
-    await clearCache()
-    const fetchMock = vi.fn().mockImplementation(async () =>
-      jsonResponse({
-        skellist: [{ key: "c1" }],
-        cursor: "",
-        orders: [],
-        structure: [["name", { type: "str" }]],
-      })
-    )
-    vi.stubGlobal("fetch", fetchMock)
+  describe("structure on cache hits", () => {
     const opts = { immediate: false, cached: true, ttl: 3600 }
 
-    await useListFetch("items", { ...opts, structure: false }).execute()
-    fetchMock.mockClear()
-    const withStructure = useListFetch("items", { ...opts, structure: true })
-    await withStructure.execute()
-    const without = useListFetch("items", { ...opts, structure: false })
-    await without.execute()
+    it("fetches /structure once on a hit without inline structure and writes no cache entry", async () => {
+      await clearCache()
+      const fetchMock = makeFetch({ skellist: [{ key: "c1" }], viewSkel: { name: { type: "str" } } })
+      vi.stubGlobal("fetch", fetchMock)
+      await useListFetch("items", { ...opts, structure: false }).execute()
 
-    expect(fetchMock).not.toHaveBeenCalled()
-    expect(Object.keys(withStructure.structure.value)).toEqual(["name"])
-    expect(without.structure.value).toEqual({})
+      const putSpy = vi.spyOn(IDBObjectStore.prototype, "put")
+      fetchMock.mockClear()
+      const reader = useListFetch("items", { ...opts, structure: true })
+      await reader.execute()
+
+      expect(fetchMock.mock.calls.map(([u]) => u).filter((u) => u.includes("/list"))).toHaveLength(0)
+      expect(fetchMock.mock.calls.filter(([u]) => u.includes("/structure"))).toHaveLength(1)
+      expect(Object.keys(reader.structure.value)).toEqual(["name"])
+      expect(putSpy).not.toHaveBeenCalled()
+      putSpy.mockRestore()
+    })
+
+    it("uses the inline structure of the entry for true and ignores it for false, without network", async () => {
+      await clearCache()
+      const fetchMock = vi
+        .fn()
+        .mockImplementation(async () =>
+          jsonResponse({ skellist: [{ key: "c1" }], cursor: "", orders: [], structure: [["name", { type: "str" }]] })
+        )
+      vi.stubGlobal("fetch", fetchMock)
+      await useListFetch("items", { ...opts, structure: false }).execute()
+      fetchMock.mockClear()
+
+      const withStructure = useListFetch("items", { ...opts, structure: true })
+      await withStructure.execute()
+      const without = useListFetch("items", { ...opts, structure: false })
+      await without.execute()
+
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(Object.keys(withStructure.structure.value)).toEqual(["name"])
+      expect(without.structure.value).toEqual({})
+    })
+
+    it("a false reader makes no /structure request on a hit", async () => {
+      await clearCache()
+      const fetchMock = makeFetch({ skellist: [{ key: "c1" }], viewSkel: { name: { type: "str" } } })
+      vi.stubGlobal("fetch", fetchMock)
+      await useListFetch("items", { ...opts, structure: true }).execute()
+      fetchMock.mockClear()
+
+      const reader = useListFetch("items", { ...opts, structure: false })
+      await reader.execute()
+
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(reader.data.value).toEqual([{ key: "c1" }])
+      expect(reader.structure.value).toEqual({})
+    })
+
+    it("a failing /structure fetch on a hit still resolves with the data", async () => {
+      await clearCache()
+      const fetchMock = makeFetch({ skellist: [{ key: "c1" }] })
+      vi.stubGlobal("fetch", fetchMock)
+      await useListFetch("items", { ...opts, structure: false }).execute()
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockImplementation(async () => {
+          throw new Error("offline")
+        })
+      )
+
+      const reader = useListFetch("items", { ...opts, structure: true })
+      await reader.execute()
+
+      expect(reader.data.value).toEqual([{ key: "c1" }])
+      expect(reader.structure.value).toEqual({})
+      expect(reader.isFetching.value).toBe(false)
+    })
   })
 
   it("uses group in URL: list/{group}", async () => {

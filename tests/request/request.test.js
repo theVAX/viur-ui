@@ -208,6 +208,32 @@ describe("useListFetch", () => {
     expect(fetchMock.mock.calls.some(([u]) => u.includes("/structure"))).toBe(false)
   })
 
+  it("next() while the first page still loads /structure keeps the structure", async () => {
+    let releaseStructure
+    const heldStructure = new Promise((resolve) => (releaseStructure = resolve))
+    const fetchMock = vi.fn().mockImplementation((url, init) => {
+      const result = url.includes("/structure")
+        ? heldStructure
+        : Promise.resolve(jsonResponse({ skellist: [{ key: "p1" }], cursor: "c", orders: [] }))
+      // like the real fetch: an aborted signal rejects
+      return new Promise((resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))
+        result.then(resolve, reject)
+      })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = useListFetch("items", { immediate: false })
+    const first = result.execute()
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([u]) => u.includes("/structure"))).toBe(true))
+    await result.next()
+    releaseStructure(jsonResponse({ viewSkel: { name: { type: "str" } } }))
+    await first
+
+    expect(Object.keys(result.structure.value)).toEqual(["name"])
+    expect(result.data.value).toEqual([{ key: "p1" }])
+  })
+
   describe("structure on cache hits", () => {
     const opts = { immediate: false, cached: true, ttl: 3600 }
 

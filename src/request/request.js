@@ -196,7 +196,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
      * Additionally, the structure can be a PAIR LIST
      * (`json.bone.structure.keytuples`) — normalizeStructure flattens that.
      */
-    async function _fetchStructure(generation, signal) {
+    async function _fetchStructure(generation) {
       const skeltype =
         params.value.skelType === "node"
           ? "viewNodeSkel"
@@ -208,7 +208,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
         url += `${url.includes("?") ? "&" : "?"}skelType=${encodeURIComponent(params.value.skelType)}`
       }
       try {
-        const resp = await fetch(url, { credentials: "include", headers: { Accept: "application/json" }, signal })
+        const resp = await fetch(url, { credentials: "include", headers: { Accept: "application/json" } })
         if (!resp.ok) return
         const body = normalizeEnvelope(await resp.json())
         const raw = body?.["structure"] ?? body?.[skeltype]
@@ -272,7 +272,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
           const responseData = normalizeEnvelope(ctx.data)
           if (!_isNext && withStructure) {
             try {
-              await _fetchStructure(generation, ctx.context.options.signal)
+              await _fetchStructure(generation)
             } catch (error) {
               throw error
             }

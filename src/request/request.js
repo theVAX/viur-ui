@@ -196,7 +196,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
      * Additionally, the structure can be a PAIR LIST
      * (`json.bone.structure.keytuples`) — normalizeStructure flattens that.
      */
-    async function _fetchStructure(generation) {
+    async function _fetchStructure(generation, signal) {
       const skeltype =
         params.value.skelType === "node"
           ? "viewNodeSkel"
@@ -208,7 +208,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
         url += `${url.includes("?") ? "&" : "?"}skelType=${encodeURIComponent(params.value.skelType)}`
       }
       try {
-        const resp = await fetch(url, { credentials: "include", headers: { Accept: "application/json" } })
+        const resp = await fetch(url, { credentials: "include", headers: { Accept: "application/json" }, signal })
         if (!resp.ok) return
         const body = normalizeEnvelope(await resp.json())
         const raw = body?.["structure"] ?? body?.[skeltype]
@@ -230,10 +230,16 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
         async beforeFetch({ options, url, cancel }) {
           const extraHeaders = typeof headers === "function" ? headers() : headers
           if (extraHeaders) options.headers = { ...options.headers, ...extraHeaders }
+          // taken before the first await: execute()/reset() may run during the lookup
+          const generation = _generation
           if (cached && !_isNext) {
             const hit = await getCached(url, ttl).catch((error) => {
               throw error
             })
+            // Superseded: touch nothing. The run's signal is already aborted, so
+            // the fetch rejects and VueUse settles the loading state for the
+            // newest run; cancel() would mark a newer, still pending run finished.
+            if (generation !== _generation) return { options, url, generation }
             if (hit) {
               data.value = hit.data ?? hit.skellist ?? hit
               cursor.value = hit.meta?.cursor ?? hit.cursor ?? ""
@@ -244,17 +250,17 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
                 else {
                   try {
                     // no cache write here; _fetchStructure swallows its own failures
-                    await _fetchStructure(_generation)
+                    await _fetchStructure(generation, options.signal)
                   } catch (error) {
                     throw error
                   }
                 }
               }
+              if (generation !== _generation) return { options, url, generation }
               cancel()
               return { options, url }
             }
           }
-          const generation = _generation
           if (!secure) return { options, url, generation }
           try {
             const skey = await fetchSkeyToken(renderer)
@@ -272,7 +278,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
           const responseData = normalizeEnvelope(ctx.data)
           if (!_isNext && withStructure) {
             try {
-              await _fetchStructure(generation)
+              await _fetchStructure(generation, ctx.context.options.signal)
             } catch (error) {
               throw error
             }

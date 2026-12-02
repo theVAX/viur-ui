@@ -38,6 +38,14 @@ export interface ListFetchOptions {
   /** Extra headers for the LIST requests (not the structure) — object or
    *  function, evaluated per request (e.g. X-VIUR-BONELIST). */
   headers?: Record<string, string> | (() => Record<string, string> | null) | null
+  /** Page size sent as `limit`; a `limit` in `params` or in `url` wins. Default
+   *  `99` for `useListFetchAll`, `null` (none sent) for `useListFetch`. Must be a
+   *  positive integer or `null` (anything else throws a `TypeError`; viur-core
+   *  treats `limit=0` as "no limit"). */
+  limit?: number | null
+  /** `false` skips the `/structure` request; `structure` stays `{}`, also when the list response carries one.
+   *  Default `true`. A cache hit never sets `structure`. */
+  structure?: boolean
 }
 
 export declare const useListFetch: (controller: string | string[], options?: ListFetchOptions) => ListFetchInstance

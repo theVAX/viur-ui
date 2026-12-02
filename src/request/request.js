@@ -143,8 +143,18 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
       // object or function returning one — e.g. X-VIUR-BONELIST, evaluated per
       // request so the caller can react to state changes.
       headers = null,
+      // page size sent as `limit` (the server default is 30); a `limit` in params or
+      // in `url` wins. null sends none. Loading everything defaults to 99 (the server's
+      // external limit is configurable, default 100). Only positive integers: viur-core
+      // reads limit=0 as "no limit".
+      limit = all ? 99 : null,
+      // false: do not fetch /structure at all, `structure` stays {}
+      structure: withStructure = true,
     } = {}
   ) => {
+    if (limit !== null && !(Number.isInteger(limit) && limit > 0)) {
+      throw new TypeError(`limit must be a positive integer or null, got ${String(limit)}`)
+    }
     const data = ref([]) // skellist
     const structure = ref({})
     const cursor = ref("")
@@ -158,9 +168,26 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
     let _generation = 0
 
     function _buildUrl() {
-      const base = url ?? create_url({ controller, endpoint: group ? `list/${group}` : "list", renderer, version })
-      const qs = toSearchParams(params.value)
-      return qs.toString() ? `${base}?${qs}` : base
+      const full = url ?? create_url({ controller, endpoint: group ? `list/${group}` : "list", renderer, version })
+      const fromParams = toSearchParams(params.value)
+      // a custom url may carry a query and a fragment of its own: its segments stay
+      // byte for byte (signed urls, IndexedDB key), only overridden ones are dropped
+      const hashAt = full.indexOf("#")
+      const hash = hashAt < 0 ? "" : full.slice(hashAt)
+      const [base, ...queryRest] = (hashAt < 0 ? full : full.slice(0, hashAt)).split("?")
+      const query = queryRest.join("?")
+      let segments = query ? query.split("&") : []
+      // single-valued: params replace the url's value, precedence params > url > option
+      for (const k of ["cursor", "limit"]) {
+        if (!fromParams.has(k)) continue
+        segments = segments.filter((seg) => !new URLSearchParams(seg).has(k))
+        fromParams.set(k, fromParams.get(k))
+      }
+      // added here, not stored in params, so filter()/reset() keep it
+      if (limit !== null && !fromParams.has("limit") && !segments.some((seg) => new URLSearchParams(seg).has("limit")))
+        fromParams.append("limit", limit)
+      if (!fromParams.toString()) return full
+      return `${base}?${[...segments, fromParams.toString()].join("&")}${hash}`
     }
 
     /**
@@ -235,7 +262,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
           const { generation } = ctx.context
           if (generation !== _generation) return ctx
           const responseData = normalizeEnvelope(ctx.data)
-          if (!_isNext) {
+          if (!_isNext && withStructure) {
             try {
               await _fetchStructure(generation)
             } catch (error) {
@@ -247,7 +274,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
           // Some installations deliver the structure along with the list
           // (compatibility flag `json.bone.structure.inlists`) — then the
           // separate call above was in vain, but this one is more current.
-          if (responseData.structure) {
+          if (withStructure && responseData.structure) {
             structure.value = normalizeStructure(responseData.structure)
           }
           cursor.value = responseData.meta?.cursor ?? ""

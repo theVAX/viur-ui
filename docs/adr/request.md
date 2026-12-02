@@ -43,6 +43,17 @@ login renders, `fetchConfig({ user })` after it; the tree comes from
   bones to change; a status switch is an edit with `status` alone.
 - Lists are cursor-paged: `next()` / `nextAll()`, never an offset. Sort or
   filter locally only once `complete` is true.
+- Page size: `useListFetchAll` sends `limit=99` (the server default is 30),
+  `useListFetch` sends none. Override with the option `limit` (positive
+  integer, or `null` for none); a `limit` in `params` wins over one in a custom `url`, which wins
+  over the option. `limit: 0` is rejected because viur-core reads it as "no limit". The
+  last page carries no cursor; older servers repeat the cursor on an empty
+  page, which also ends paging.
+- The list fetch awaits `/structure` before the first `execute()` resolves. Callers that do
+  not need it pass `structure: false`: no `/structure` request is made and `structure`
+  stays `{}`, even if the response carries one. A cache hit serves its page
+  without a request and never sets `structure` (later pages of
+  `useListFetchAll` still load from the server).
 - Mutating calls pass `secure: true`; the skey is fetched in batches of 10
   and appended by the layer. Never build a skey into the URL yourself.
 - After login and logout call `resetState()`: cached skeys belong to the old

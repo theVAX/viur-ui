@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest"
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb"
+import { IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb"
 import {
   useListFetch,
   useListFetchAll,
@@ -163,6 +163,142 @@ describe("useListFetch", () => {
     const [url] = fetchMock.mock.calls.find(([u]) => u.includes("/list"))
     expect(url).toContain("search=hello")
     expect(url).toContain("limit=10")
+  })
+
+  it("sends no limit by default", async () => {
+    const fetchMock = makeFetch()
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = useListFetch("items", { immediate: false })
+    await result.execute()
+
+    const [url] = fetchMock.mock.calls.find(([u]) => u.includes("/list"))
+    expect(url).not.toContain("limit=")
+  })
+
+  it("structure: false fetches no structure", async () => {
+    const fetchMock = makeFetch({ skellist: [{ key: "e1" }] })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = useListFetch("items", { immediate: false, structure: false })
+    await result.execute()
+
+    expect(fetchMock.mock.calls.some(([u]) => u.includes("/structure"))).toBe(false)
+    expect(result.data.value).toEqual([{ key: "e1" }])
+    expect(result.structure.value).toEqual({})
+  })
+
+  it("structure: false ignores an inline structure over execute, next and filter", async () => {
+    const inline = { name: { type: "str" } }
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      if (!url.includes("cursor=")) {
+        return jsonResponse({ skellist: [{ key: "p1" }], cursor: "c", orders: [], structure: inline })
+      }
+      return jsonResponse({ skellist: [{ key: "p2" }], cursor: "", orders: [], structure: inline })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = useListFetch("items", { immediate: false, structure: false })
+    await result.execute()
+    expect(result.structure.value).toEqual({})
+    await result.next()
+    expect(result.structure.value).toEqual({})
+    await result.filter({ search: "x" })
+    expect(result.structure.value).toEqual({})
+    expect(fetchMock.mock.calls.some(([u]) => u.includes("/structure"))).toBe(false)
+  })
+
+  it("next() while the first page still loads /structure is a no-op and keeps the structure", async () => {
+    let releaseStructure
+    const heldStructure = new Promise((resolve) => (releaseStructure = resolve))
+    const fetchMock = vi.fn().mockImplementation((url, init) => {
+      const result = url.includes("/structure")
+        ? heldStructure
+        : Promise.resolve(jsonResponse({ skellist: [{ key: "p1" }], cursor: "c", orders: [] }))
+      // like the real fetch: an aborted signal rejects
+      return new Promise((resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))
+        result.then(resolve, reject)
+      })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = useListFetch("items", { immediate: false })
+    const first = result.execute()
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([u]) => u.includes("/structure"))).toBe(true))
+    await result.next()
+    releaseStructure(jsonResponse({ viewSkel: { name: { type: "str" } } }))
+    await first
+
+    expect(Object.keys(result.structure.value)).toEqual(["name"])
+    expect(result.data.value).toEqual([{ key: "p1" }])
+    expect(fetchMock.mock.calls.filter(([u]) => u.includes("/list"))).toHaveLength(1)
+  })
+
+  describe("cached lists", () => {
+    const opts = { immediate: false, cached: true, ttl: 3600 }
+
+    it("a true reader takes no /structure request and writes no cache entry on a hit without inline structure", async () => {
+      await clearCache()
+      const fetchMock = makeFetch({ skellist: [{ key: "c1" }], viewSkel: { name: { type: "str" } } })
+      vi.stubGlobal("fetch", fetchMock)
+      const writer = useListFetch("items", { ...opts, structure: true })
+      await writer.execute()
+      expect(Object.keys(writer.structure.value)).toEqual(["name"])
+
+      const putSpy = vi.spyOn(IDBObjectStore.prototype, "put")
+      fetchMock.mockClear()
+      const reader = useListFetch("items", { ...opts, structure: true })
+      await reader.execute()
+
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(reader.data.value).toEqual([{ key: "c1" }])
+      expect(reader.structure.value).toEqual({})
+      expect(putSpy).not.toHaveBeenCalled()
+      putSpy.mockRestore()
+    })
+
+    it("a false reader makes no /structure request on a hit", async () => {
+      await clearCache()
+      const fetchMock = makeFetch({ skellist: [{ key: "c1" }], viewSkel: { name: { type: "str" } } })
+      vi.stubGlobal("fetch", fetchMock)
+      await useListFetch("items", { ...opts, structure: true }).execute()
+      fetchMock.mockClear()
+
+      const reader = useListFetch("items", { ...opts, structure: false })
+      await reader.execute()
+
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(reader.data.value).toEqual([{ key: "c1" }])
+      expect(reader.structure.value).toEqual({})
+    })
+
+    // like the real fetch: an aborted signal rejects
+    function abortable(signal, promise) {
+      if (signal?.aborted) return Promise.reject(new DOMException("aborted", "AbortError"))
+      return new Promise((resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))
+        promise.then(resolve, reject)
+      })
+    }
+
+    it("a superseded cache miss does not finish the newer run", async () => {
+      await clearCache()
+      let releaseB
+      const heldB = new Promise((resolve) => (releaseB = resolve))
+      const fetchMock = vi.fn().mockImplementation((url, init) => abortable(init?.signal, heldB))
+      vi.stubGlobal("fetch", fetchMock)
+
+      const list = useListFetch("items", { ...opts, structure: false })
+      const a = list.execute()
+      const b = list.execute()
+      await a
+      expect(list.isFetching.value).toBe(true)
+      releaseB(jsonResponse({ skellist: [{ key: "b1" }], cursor: "", orders: [] }))
+      await b
+      expect(list.isFetching.value).toBe(false)
+      expect(list.data.value).toEqual([{ key: "b1" }])
+    })
   })
 
   it("uses group in URL: list/{group}", async () => {
@@ -455,6 +591,217 @@ describe("useListFetchAll", () => {
     expect(result.data.value.map((e) => e.key)).toEqual(["p1"])
     expect(result.complete.value).toBe(true)
     expect(fetchMock.mock.calls.filter(([u]) => u.includes("/list")).length).toBe(2)
+  })
+
+  function listUrls(fetchMock) {
+    return fetchMock.mock.calls.map(([u]) => u).filter((u) => u.includes("/list"))
+  }
+
+  it("sends limit=99 unless params set one", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      if (url.includes("/structure")) return jsonResponse({ viewSkel: {} })
+      return jsonResponse({ skellist: [{ key: "p1" }], cursor: "", orders: [] })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    await useListFetchAll("items", { immediate: false }).execute()
+    expect(listUrls(fetchMock)[0]).toContain("limit=99")
+
+    fetchMock.mockClear()
+    await useListFetchAll("items", { immediate: false, params: { limit: "10" } }).execute()
+    const [url] = listUrls(fetchMock)
+    expect(url).toContain("limit=10")
+    expect(url).not.toContain("limit=99")
+  })
+
+  it("keeps the limit over nextAll(), filter() and reset()", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      if (url.includes("/structure")) return jsonResponse({ viewSkel: {} })
+      if (!url.includes("cursor=")) return jsonResponse({ skellist: [{ key: "p1" }], cursor: "c", orders: [] })
+      return jsonResponse({ skellist: [{ key: "p2" }], cursor: "", orders: [] })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = useListFetchAll("items", { immediate: false })
+    await result.execute()
+    await result.filter({ search: "x" })
+    const urls = listUrls(fetchMock)
+    expect(urls.length).toBe(4)
+    for (const u of urls) expect(new URL(u, "http://x").searchParams.getAll("limit")).toEqual(["99"])
+
+    fetchMock.mockClear()
+    result.reset()
+    await result.execute()
+    const urls2 = listUrls(fetchMock)
+    expect(urls2).toHaveLength(2)
+    for (const u of urls2) expect(new URL(u, "http://x").searchParams.getAll("limit")).toEqual(["99"])
+  })
+
+  it("keeps the limit over a direct next()", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      if (url.includes("/structure")) return jsonResponse({ viewSkel: {} })
+      if (!url.includes("cursor=")) return jsonResponse({ skellist: [{ key: "p1" }], cursor: "c", orders: [] })
+      return jsonResponse({ skellist: [{ key: "p2" }], cursor: "", orders: [] })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = useListFetch("items", { immediate: false, limit: 10 })
+    await result.execute()
+    await result.next()
+    const urls = listUrls(fetchMock)
+    expect(urls.length).toBe(2)
+    expect(urls[1]).toContain("cursor=c")
+    for (const u of urls) expect(new URL(u, "http://x").searchParams.getAll("limit")).toEqual(["10"])
+  })
+
+  it("an explicit limit option wins over the default, limit: null sends none", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      if (url.includes("/structure")) return jsonResponse({ viewSkel: {} })
+      return jsonResponse({ skellist: [], cursor: "", orders: [] })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    await useListFetchAll("items", { immediate: false, limit: 10 }).execute()
+    expect(new URL(listUrls(fetchMock)[0], "http://x").searchParams.getAll("limit")).toEqual(["10"])
+
+    fetchMock.mockClear()
+    await useListFetchAll("items", { immediate: false, limit: null }).execute()
+    expect(listUrls(fetchMock)[0]).not.toContain("limit")
+  })
+
+  it("rejects a limit that is not a positive integer or null", () => {
+    for (const bad of [0, -1, 1.5, "10", NaN]) {
+      expect(() => useListFetchAll("items", { immediate: false, limit: bad })).toThrow(TypeError)
+    }
+  })
+
+  it("merges the query of a custom url with params and the limit", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      if (url.includes("/structure")) return jsonResponse({ viewSkel: {} })
+      if (!url.includes("cursor=")) return jsonResponse({ skellist: [{ key: "p1" }], cursor: "c", orders: [] })
+      return jsonResponse({ skellist: [{ key: "p2" }], cursor: "", orders: [] })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = useListFetchAll("items", {
+      immediate: false,
+      url: `${BASE}/json/items/list?tenant=a#frag`,
+      params: { search: "x" },
+    })
+    await result.execute()
+    const urls = listUrls(fetchMock)
+    expect(urls.length).toBe(2)
+    for (const u of urls) {
+      expect(u.split("?").length).toBe(2)
+      expect(u.endsWith("#frag")).toBe(true)
+      const sp = new URL(u, "http://x").searchParams
+      expect(sp.getAll("limit")).toEqual(["99"])
+      expect(sp.get("tenant")).toBe("a")
+      expect(sp.get("search")).toBe("x")
+    }
+    expect(new URL(urls[1], "http://x").searchParams.get("cursor")).toBe("c")
+  })
+
+  it("params replace cursor and limit of the custom url (one value each)", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      if (url.includes("/structure")) return jsonResponse({ viewSkel: {} })
+      if (!url.includes("cursor=next")) return jsonResponse({ skellist: [{ key: "p1" }], cursor: "next", orders: [] })
+      return jsonResponse({ skellist: [{ key: "p2" }], cursor: "", orders: [] })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = useListFetchAll("items", {
+      immediate: false,
+      url: `${BASE}/json/items/list?cursor=start&limit=5`,
+      params: { limit: 10, tag: ["a", "b"] },
+    })
+    await result.execute()
+    // first request: the fixed cursor of the url stays, the limit of params wins
+    const first = new URL(listUrls(fetchMock)[0], "http://x").searchParams
+    expect(first.getAll("cursor")).toEqual(["start"])
+    expect(first.getAll("limit")).toEqual(["10"])
+    expect(first.getAll("tag")).toEqual(["a", "b"])
+    // following page: the new cursor replaces the fixed one
+    const urls = listUrls(fetchMock)
+    expect(urls).toHaveLength(2)
+    const second = new URL(urls[1], "http://x").searchParams
+    expect(second.getAll("cursor")).toEqual(["next"])
+    expect(second.getAll("limit")).toEqual(["10"])
+  })
+
+  it("a limit in the custom url is not doubled", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      if (url.includes("/structure")) return jsonResponse({ viewSkel: {} })
+      return jsonResponse({ skellist: [], cursor: "", orders: [] })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    await useListFetchAll("items", { immediate: false, url: `${BASE}/json/items/list?limit=5` }).execute()
+    expect(new URL(listUrls(fetchMock)[0], "http://x").searchParams.getAll("limit")).toEqual(["5"])
+  })
+
+  it("sends a custom url without changes byte for byte", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      if (url.includes("/structure")) return jsonResponse({ viewSkel: {} })
+      return jsonResponse({ skellist: [], cursor: "", orders: [] })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const url = `${BASE}/json/items/list?q=a%20b~`
+    await useListFetchAll("items", { immediate: false, url, limit: null }).execute()
+    expect(listUrls(fetchMock)).toEqual([url])
+  })
+
+  it("keeps the query of a custom url byte for byte and adds one limit", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      if (url.includes("/structure")) return jsonResponse({ viewSkel: {} })
+      return jsonResponse({ skellist: [], cursor: "", orders: [] })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    await useListFetchAll("items", { immediate: false, url: `${BASE}/json/items/list?q=a%20b~&x=1#f` }).execute()
+    expect(listUrls(fetchMock)).toEqual([`${BASE}/json/items/list?q=a%20b~&x=1&limit=99#f`])
+  })
+
+  it("stops after an exactly full last page, for both server protocols", async () => {
+    const full = Array.from({ length: 99 }, (_, i) => ({ key: `k${i}` }))
+    // new core: no cursor on the last page; old core: repeated cursor on an empty page
+    for (const protocol of ["no-cursor", "repeated-cursor"]) {
+      const fetchMock = vi.fn().mockImplementation(async (url) => {
+        if (url.includes("/structure")) return jsonResponse({ viewSkel: {} })
+        if (!url.includes("cursor=")) {
+          return jsonResponse({
+            skellist: full,
+            orders: [],
+            ...(protocol === "repeated-cursor" ? { cursor: "end" } : {}),
+          })
+        }
+        return jsonResponse({ skellist: [], cursor: "end", orders: [] })
+      })
+      vi.stubGlobal("fetch", fetchMock)
+
+      const result = useListFetchAll("items", { immediate: false })
+      await result.execute()
+      expect(result.data.value.length).toBe(99)
+      expect(result.complete.value).toBe(true)
+      expect(listUrls(fetchMock).length).toBe(protocol === "no-cursor" ? 1 : 2)
+    }
+  })
+
+  it("stops when the last page has no cursor", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      if (url.includes("/structure")) return jsonResponse({ viewSkel: {} })
+      if (!url.includes("cursor=")) return jsonResponse({ skellist: [{ key: "p1" }], cursor: "c", orders: [] })
+      return jsonResponse({ skellist: [{ key: "p2" }], orders: [] })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = useListFetchAll("items", { immediate: false })
+    await result.execute()
+
+    expect(listUrls(fetchMock).length).toBe(2)
+    expect(result.data.value.map((e) => e.key)).toEqual(["p1", "p2"])
+    expect(result.complete.value).toBe(true)
   })
 
   it("execute() rejects when a later page fails", async () => {

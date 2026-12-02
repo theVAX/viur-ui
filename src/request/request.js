@@ -236,27 +236,21 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
             const hit = await getCached(url, ttl).catch((error) => {
               throw error
             })
-            // Superseded: touch nothing. The run's signal is already aborted, so
-            // the fetch rejects and VueUse settles the loading state for the
-            // newest run; cancel() would mark a newer, still pending run finished.
-            if (generation !== _generation) return { options, url, generation }
+            // Known limits of completing a hit via cancel() in beforeFetch: cancel()
+            // of a superseded run can mark a newer run finished, the hit writes are
+            // not atomic, and a rejected lookup bypasses VueUse's catch/finally
+            // (also known: a superseded miss still fetches its skey below).
+            if (generation !== _generation) {
+              // superseded during the lookup: write nothing
+              cancel()
+              return { options, url }
+            }
             if (hit) {
               data.value = hit.data ?? hit.skellist ?? hit
               cursor.value = hit.meta?.cursor ?? hit.cursor ?? ""
               orders.value = hit.meta?.orders ?? hit.orders ?? []
-              // the entry may come from a caller that skipped the structure
-              if (withStructure) {
-                if (hit.structure) structure.value = normalizeStructure(hit.structure)
-                else {
-                  try {
-                    // no cache write here; _fetchStructure swallows its own failures
-                    await _fetchStructure(generation, options.signal)
-                  } catch (error) {
-                    throw error
-                  }
-                }
-              }
-              if (generation !== _generation) return { options, url, generation }
+              // only an inline structure of the cached envelope, no /structure request on a hit
+              if (withStructure && hit.structure) structure.value = normalizeStructure(hit.structure)
               cancel()
               return { options, url }
             }

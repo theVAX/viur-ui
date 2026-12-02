@@ -51,10 +51,10 @@ login renders, `fetchConfig({ user })` after it; the tree comes from
   page, which also ends paging.
 - The list fetch awaits `/structure` before the first `execute()` resolves. Callers that do
   not need it pass `structure: false`: no `/structure` request is made and `structure`
-  stays `{}`, even if the response or a cache entry carries one. On a cache
-  hit, `structure: true` takes the inline structure of the cached envelope if
-  there is one, otherwise it fetches `/structure` (one request per hit, never
-  written to the cache; a failure leaves `structure` as it is).
+  stays `{}`, even if the response or a cache entry carries one. A cache hit
+  makes no request at all and writes nothing to the cache: with `structure: true`
+  the structure comes only from an inline structure in the cached envelope
+  (otherwise it stays `{}`), `structure: false` never sets it.
 - Mutating calls pass `secure: true`; the skey is fetched in batches of 10
   and appended by the layer. Never build a skey into the URL yourself.
 - After login and logout call `resetState()`: cached skeys belong to the old

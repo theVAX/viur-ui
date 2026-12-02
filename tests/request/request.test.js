@@ -211,20 +211,22 @@ describe("useListFetch", () => {
   describe("structure on cache hits", () => {
     const opts = { immediate: false, cached: true, ttl: 3600 }
 
-    it("fetches /structure once on a hit without inline structure and writes no cache entry", async () => {
+    it("a true reader takes no /structure request and writes no cache entry on a hit without inline structure", async () => {
       await clearCache()
       const fetchMock = makeFetch({ skellist: [{ key: "c1" }], viewSkel: { name: { type: "str" } } })
       vi.stubGlobal("fetch", fetchMock)
-      await useListFetch("items", { ...opts, structure: false }).execute()
+      const writer = useListFetch("items", { ...opts, structure: true })
+      await writer.execute()
+      expect(Object.keys(writer.structure.value)).toEqual(["name"])
 
       const putSpy = vi.spyOn(IDBObjectStore.prototype, "put")
       fetchMock.mockClear()
       const reader = useListFetch("items", { ...opts, structure: true })
       await reader.execute()
 
-      expect(fetchMock.mock.calls.map(([u]) => u).filter((u) => u.includes("/list"))).toHaveLength(0)
-      expect(fetchMock.mock.calls.filter(([u]) => u.includes("/structure"))).toHaveLength(1)
-      expect(Object.keys(reader.structure.value)).toEqual(["name"])
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(reader.data.value).toEqual([{ key: "c1" }])
+      expect(reader.structure.value).toEqual({})
       expect(putSpy).not.toHaveBeenCalled()
       putSpy.mockRestore()
     })
@@ -265,49 +267,6 @@ describe("useListFetch", () => {
       expect(reader.structure.value).toEqual({})
     })
 
-    it("a failing /structure fetch on a hit still resolves with the data", async () => {
-      await clearCache()
-      const fetchMock = makeFetch({ skellist: [{ key: "c1" }] })
-      vi.stubGlobal("fetch", fetchMock)
-      await useListFetch("items", { ...opts, structure: false }).execute()
-      vi.stubGlobal(
-        "fetch",
-        vi.fn().mockImplementation(async () => {
-          throw new Error("offline")
-        })
-      )
-
-      const reader = useListFetch("items", { ...opts, structure: true })
-      await reader.execute()
-
-      expect(reader.data.value).toEqual([{ key: "c1" }])
-      expect(reader.structure.value).toEqual({})
-      expect(reader.isFetching.value).toBe(false)
-      expect(globalThis.fetch.mock.calls.filter(([u]) => u.includes("/structure"))).toHaveLength(1)
-      expect(reader.error.value).toBeNull()
-      expect(reader.isFinished.value).toBe(true)
-    })
-
-    it("a true writer stores no separately fetched structure, so a true reader fetches it once", async () => {
-      await clearCache()
-      const fetchMock = makeFetch({ skellist: [{ key: "c1" }], viewSkel: { name: { type: "str" } } })
-      vi.stubGlobal("fetch", fetchMock)
-      const writer = useListFetch("items", { ...opts, structure: true })
-      await writer.execute()
-      expect(Object.keys(writer.structure.value)).toEqual(["name"])
-
-      const putSpy = vi.spyOn(IDBObjectStore.prototype, "put")
-      fetchMock.mockClear()
-      const reader = useListFetch("items", { ...opts, structure: true })
-      await reader.execute()
-
-      expect(fetchMock.mock.calls.filter(([u]) => u.includes("/list"))).toHaveLength(0)
-      expect(fetchMock.mock.calls.filter(([u]) => u.includes("/structure"))).toHaveLength(1)
-      expect(Object.keys(reader.structure.value)).toEqual(["name"])
-      expect(putSpy).not.toHaveBeenCalled()
-      putSpy.mockRestore()
-    })
-
     // like the real fetch: an aborted signal rejects
     function abortable(signal, promise) {
       if (signal?.aborted) return Promise.reject(new DOMException("aborted", "AbortError"))
@@ -340,49 +299,8 @@ describe("useListFetch", () => {
       expect(reader.structure.value).toEqual({})
       expect(reader.error.value).toBeNull()
       expect(reader.isFetching.value).toBe(false)
-    })
-
-    it("a hit superseded during its /structure fetch leaves the newer run fetching", async () => {
-      await clearCache()
-      vi.stubGlobal("fetch", makeFetch({ skellist: [{ key: "c1" }] }))
-      await useListFetch("items", { ...opts, structure: false }).execute()
-
-      let releaseStructure
-      const heldStructure = new Promise((resolve) => (releaseStructure = resolve))
-      let releaseList
-      const heldList = new Promise((resolve) => (releaseList = resolve))
-      let structureCalls = 0
-      const fetchMock = vi.fn().mockImplementation((url, init) => {
-        if (url.includes("/structure")) {
-          structureCalls++
-          if (structureCalls === 1) return abortable(init?.signal, heldStructure)
-          return Promise.resolve(jsonResponse({ viewSkel: { name: { type: "str" } } }))
-        }
-        if (url.includes("search=x")) return abortable(init?.signal, heldList)
-        return abortable(init?.signal, Promise.resolve(jsonResponse({ skellist: [{ key: "c1" }] })))
-      })
-      vi.stubGlobal("fetch", fetchMock)
-
-      const reader = useListFetch("items", { ...opts, structure: true })
-      const first = reader.execute()
-      await vi.waitFor(() => expect(structureCalls).toBe(1))
-      const second = reader.filter({ search: "x" })
-      await vi.waitFor(() => expect(fetchMock.mock.calls.some(([u]) => u.includes("search=x"))).toBe(true))
-      // the first /structure fetch must be aborted; releasing it changes nothing then
-      expect(fetchMock.mock.calls.find(([u]) => u.includes("/structure"))[1]?.signal?.aborted).toBe(true)
-      releaseStructure(jsonResponse({ viewSkel: { stale: { type: "str" } } }))
-      await first
-
-      expect(reader.isFetching.value).toBe(true)
-      expect(reader.isFinished.value).toBe(false)
-      expect(reader.complete.value).toBe(false)
-      expect(reader.structure.value).toEqual({})
-
-      releaseList(jsonResponse({ skellist: [{ key: "x1" }] }))
-      await second
-      expect(reader.data.value).toEqual([{ key: "x1" }])
-      expect(Object.keys(reader.structure.value)).toEqual(["name"])
-      expect(reader.isFinished.value).toBe(true)
+      // completed via cancel() like a hit: no stale fetch runs through onFetchError
+      expect(fetchMock).not.toHaveBeenCalled()
     })
   })
 

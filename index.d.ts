@@ -44,7 +44,8 @@ export interface ListFetchOptions {
    *  treats `limit=0` as "no limit"). */
   limit?: number | null
   /** `false` skips the `/structure` request; `structure` stays `{}`, also when the list response or the cache entry carries
-   *  one. Default `true`. */
+   *  one. Default `true`. A cache hit makes no `/structure` request: with `true` the structure comes only from an inline
+   *  structure in the cached entry. */
   structure?: boolean
 }
 

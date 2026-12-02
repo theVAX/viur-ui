@@ -176,6 +176,18 @@ describe("useListFetch", () => {
     expect(url).not.toContain("limit=")
   })
 
+  it("structure: false fetches no structure", async () => {
+    const fetchMock = makeFetch({ skellist: [{ key: "e1" }] })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = useListFetch("items", { immediate: false, structure: false })
+    await result.execute()
+
+    expect(fetchMock.mock.calls.some(([u]) => u.includes("/structure"))).toBe(false)
+    expect(result.data.value).toEqual([{ key: "e1" }])
+    expect(result.structure.value).toEqual({})
+  })
+
   it("uses group in URL: list/{group}", async () => {
     const fetchMock = makeFetch()
     vi.stubGlobal("fetch", fetchMock)

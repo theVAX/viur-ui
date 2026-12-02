@@ -146,6 +146,8 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
       // page size sent as `limit` (the server default is 30); a `limit` in params wins.
       // null sends none. Loading everything defaults to 99, the server maximum.
       limit = all ? 99 : null,
+      // false: do not fetch /structure at all, `structure` stays {}
+      structure: withStructure = true,
     } = {}
   ) => {
     const data = ref([]) // skellist
@@ -240,7 +242,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
           const { generation } = ctx.context
           if (generation !== _generation) return ctx
           const responseData = normalizeEnvelope(ctx.data)
-          if (!_isNext) {
+          if (!_isNext && withStructure) {
             try {
               await _fetchStructure(generation)
             } catch (error) {

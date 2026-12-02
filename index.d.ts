@@ -41,6 +41,8 @@ export interface ListFetchOptions {
   /** Page size sent as `limit`; a `limit` in `params` wins. Default `99` for
    *  `useListFetchAll`, `null` (none sent) for `useListFetch`. */
   limit?: number | null
+  /** `false` skips the `/structure` request; `structure` stays `{}`. Default `true`. */
+  structure?: boolean
 }
 
 export declare const useListFetch: (controller: string | string[], options?: ListFetchOptions) => ListFetchInstance

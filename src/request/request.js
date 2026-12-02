@@ -143,6 +143,9 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
       // object or function returning one — e.g. X-VIUR-BONELIST, evaluated per
       // request so the caller can react to state changes.
       headers = null,
+      // page size sent as `limit` (the server default is 30); a `limit` in params wins.
+      // null sends none. Loading everything defaults to 99, the server maximum.
+      limit = all ? 99 : null,
     } = {}
   ) => {
     const data = ref([]) // skellist
@@ -160,6 +163,8 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
     function _buildUrl() {
       const base = url ?? create_url({ controller, endpoint: group ? `list/${group}` : "list", renderer, version })
       const qs = toSearchParams(params.value)
+      // added here, not stored in params, so filter()/reset() keep it
+      if (limit !== null && !qs.has("limit")) qs.set("limit", limit)
       return qs.toString() ? `${base}?${qs}` : base
     }
 

@@ -38,6 +38,9 @@ export interface ListFetchOptions {
   /** Extra headers for the LIST requests (not the structure) — object or
    *  function, evaluated per request (e.g. X-VIUR-BONELIST). */
   headers?: Record<string, string> | (() => Record<string, string> | null) | null
+  /** Page size sent as `limit`; a `limit` in `params` wins. Default `99` for
+   *  `useListFetchAll`, `null` (none sent) for `useListFetch`. */
+  limit?: number | null
 }
 
 export declare const useListFetch: (controller: string | string[], options?: ListFetchOptions) => ListFetchInstance

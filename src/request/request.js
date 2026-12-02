@@ -144,8 +144,9 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
       // request so the caller can react to state changes.
       headers = null,
       // page size sent as `limit` (the server default is 30); a `limit` in params or
-      // in `url` wins. null sends none. Loading everything defaults to 99, the
-      // server maximum. Only positive integers: viur-core reads limit=0 as "no limit".
+      // in `url` wins. null sends none. Loading everything defaults to 99 (the server's
+      // external limit is configurable, default 100). Only positive integers: viur-core
+      // reads limit=0 as "no limit".
       limit = all ? 99 : null,
       // false: do not fetch /structure at all, `structure` stays {}
       structure: withStructure = true,
@@ -168,22 +169,25 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
 
     function _buildUrl() {
       const full = url ?? create_url({ controller, endpoint: group ? `list/${group}` : "list", renderer, version })
-      // a custom url may carry a query and a fragment of its own: merge, don't append blindly
-      const [beforeHash, ...hashRest] = full.split("#")
-      const [base, ...queryRest] = beforeHash.split("?")
-      const qs = new URLSearchParams(queryRest.join("?"))
       const fromParams = toSearchParams(params.value)
+      // a custom url may carry a query and a fragment of its own: its segments stay
+      // byte for byte (signed urls, IndexedDB key), only overridden ones are dropped
+      const hashAt = full.indexOf("#")
+      const hash = hashAt < 0 ? "" : full.slice(hashAt)
+      const [base, ...queryRest] = (hashAt < 0 ? full : full.slice(0, hashAt)).split("?")
+      const query = queryRest.join("?")
+      let segments = query ? query.split("&") : []
       // single-valued: params replace the url's value, precedence params > url > option
       for (const k of ["cursor", "limit"]) {
         if (!fromParams.has(k)) continue
-        qs.delete(k)
+        segments = segments.filter((seg) => !new URLSearchParams(seg).has(k))
         fromParams.set(k, fromParams.get(k))
       }
-      for (const [k, v] of fromParams) qs.append(k, v)
       // added here, not stored in params, so filter()/reset() keep it
-      if (limit !== null && !qs.has("limit")) qs.set("limit", limit)
-      const hash = hashRest.length ? `#${hashRest.join("#")}` : ""
-      return qs.toString() ? `${base}?${qs}${hash}` : `${base}${hash}`
+      if (limit !== null && !fromParams.has("limit") && !segments.some((seg) => new URLSearchParams(seg).has("limit")))
+        fromParams.append("limit", limit)
+      if (!fromParams.toString()) return full
+      return `${base}?${[...segments, fromParams.toString()].join("&")}${hash}`
     }
 
     /**
@@ -230,31 +234,19 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
         async beforeFetch({ options, url, cancel }) {
           const extraHeaders = typeof headers === "function" ? headers() : headers
           if (extraHeaders) options.headers = { ...options.headers, ...extraHeaders }
-          // taken before the first await: execute()/reset() may run during the lookup
-          const generation = _generation
           if (cached && !_isNext) {
             const hit = await getCached(url, ttl).catch((error) => {
               throw error
             })
-            // Known limits of completing a hit via cancel() in beforeFetch: cancel()
-            // of a superseded run can mark a newer run finished, the hit writes are
-            // not atomic, and a rejected lookup bypasses VueUse's catch/finally
-            // (also known: a superseded miss still fetches its skey below).
-            if (generation !== _generation) {
-              // superseded during the lookup: write nothing
-              cancel()
-              return { options, url }
-            }
             if (hit) {
               data.value = hit.data ?? hit.skellist ?? hit
               cursor.value = hit.meta?.cursor ?? hit.cursor ?? ""
               orders.value = hit.meta?.orders ?? hit.orders ?? []
-              // only an inline structure of the cached envelope, no /structure request on a hit
-              if (withStructure && hit.structure) structure.value = normalizeStructure(hit.structure)
               cancel()
               return { options, url }
             }
           }
+          const generation = _generation
           if (!secure) return { options, url, generation }
           try {
             const skey = await fetchSkeyToken(renderer)

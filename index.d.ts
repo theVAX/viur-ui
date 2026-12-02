@@ -43,9 +43,8 @@ export interface ListFetchOptions {
    *  positive integer or `null` (anything else throws a `TypeError`; viur-core
    *  treats `limit=0` as "no limit"). */
   limit?: number | null
-  /** `false` skips the `/structure` request; `structure` stays `{}`, also when the list response or the cache entry carries
-   *  one. Default `true`. A cache hit makes no `/structure` request: with `true` the structure comes only from an inline
-   *  structure in the cached entry. */
+  /** `false` skips the `/structure` request; `structure` stays `{}`, also when the list response carries one.
+   *  Default `true`. A cache hit never sets `structure`. */
   structure?: boolean
 }
 

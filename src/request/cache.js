@@ -181,6 +181,22 @@ export async function setCached(url, data, entityKeys = []) {
 }
 
 /**
+ * Add a structure to an existing entry without renewing its TTL.
+ * @param {string} url
+ * @param {Record<string, any>} structure
+ */
+export async function addCachedStructure(url, structure) {
+  if (!_available()) return
+  try {
+    const entry = await _dbGet(url)
+    if (!entry || !entry.data || typeof entry.data !== "object" || Array.isArray(entry.data)) return
+    await _dbPut({ ...entry, data: { ...entry.data, structure } })
+  } catch (error) {
+    throw error
+  }
+}
+
+/**
  * Invalidate cache entries associated with an entity key.
  * Called after edit/delete/add.
  * @param {string|string[]} entityKeys

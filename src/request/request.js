@@ -1,6 +1,6 @@
 import { ref, computed, watch } from "vue"
 import { createFetch } from "@vueuse/core"
-import { getCached, setCached, invalidateByKey, clearCache } from "./cache.js"
+import { getCached, setCached, addCachedStructure, invalidateByKey, clearCache } from "./cache.js"
 import { normalizeStructure } from "./skel.js"
 import { normalizeEnvelope } from "./envelope.js"
 import { notify, requestMessage } from "./messageStore.js"
@@ -166,13 +166,25 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
     // structure round trip and would then write into the already cleared state.
     let _generation = 0
 
+    // IndexedDB cannot clone a reactive proxy; the structure is plain JSON
+    function _plainStructure() {
+      return JSON.parse(JSON.stringify(structure.value))
+    }
+
     function _buildUrl() {
       const full = url ?? create_url({ controller, endpoint: group ? `list/${group}` : "list", renderer, version })
       // a custom url may carry a query and a fragment of its own: merge, don't append blindly
       const [beforeHash, ...hashRest] = full.split("#")
       const [base, ...queryRest] = beforeHash.split("?")
       const qs = new URLSearchParams(queryRest.join("?"))
-      for (const [k, v] of toSearchParams(params.value)) qs.append(k, v)
+      const fromParams = toSearchParams(params.value)
+      // single-valued: params replace the url's value, precedence params > url > option
+      for (const k of ["cursor", "limit"]) {
+        if (!fromParams.has(k)) continue
+        qs.delete(k)
+        fromParams.set(k, fromParams.get(k))
+      }
+      for (const [k, v] of fromParams) qs.append(k, v)
       // added here, not stored in params, so filter()/reset() keep it
       if (limit !== null && !qs.has("limit")) qs.set("limit", limit)
       const hash = hashRest.length ? `#${hashRest.join("#")}` : ""
@@ -237,6 +249,12 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
                 else {
                   try {
                     await _fetchStructure(_generation)
+                    // keep it with the entry (TTL untouched) so the next reader needs no network
+                    if (Object.keys(structure.value).length) {
+                      await addCachedStructure(url, _plainStructure()).catch((error) => {
+                        throw error
+                      })
+                    }
                   } catch (error) {
                     throw error
                   }
@@ -282,7 +300,10 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
           data.value = _isNext ? data.value.concat(list) : list
           if (cached && !_isNext) {
             const entityKeys = list.map((s) => s.key).filter(Boolean)
-            await setCached(ctx.url ?? listUrl.value, responseData, entityKeys).catch((error) => {
+            const entry = Object.keys(structure.value).length
+              ? { ...responseData, structure: _plainStructure() }
+              : responseData
+            await setCached(ctx.url ?? listUrl.value, entry, entityKeys).catch((error) => {
               throw error
             })
           }

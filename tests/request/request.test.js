@@ -210,10 +210,11 @@ describe("useListFetch", () => {
 
   it("structure holds on cache hits written by a caller with the other setting", async () => {
     const struct = { name: { type: "str" } }
-    for (const [writer, reader] of [
-      [false, true],
-      [true, true],
-      [true, false],
+    // [writer, reader, expected network requests of the reader]
+    for (const [writer, reader, structureCalls] of [
+      [false, true, 1], // entry has no structure: fetched once, then kept with the entry
+      [true, true, 0], // writer stored its structure with the entry
+      [true, false, 0],
     ]) {
       await clearCache()
       const fetchMock = makeFetch({ skellist: [{ key: "c1" }], viewSkel: struct })
@@ -227,9 +228,41 @@ describe("useListFetch", () => {
 
       expect(r2.data.value).toEqual([{ key: "c1" }])
       expect(fetchMock.mock.calls.some(([u]) => u.includes("/list"))).toBe(false)
-      expect(fetchMock.mock.calls.some(([u]) => u.includes("/structure"))).toBe(reader)
+      expect(fetchMock.mock.calls.filter(([u]) => u.includes("/structure")).length).toBe(structureCalls)
       expect(Object.keys(r2.structure.value)).toEqual(reader ? ["name"] : [])
+
+      // a further reader never needs the network
+      fetchMock.mockClear()
+      const r3 = useListFetch("items", { ...opts, structure: true })
+      await r3.execute()
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(Object.keys(r3.structure.value)).toEqual(["name"])
     }
+  })
+
+  it("serves an inline pair-list structure from the cache without network", async () => {
+    await clearCache()
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      jsonResponse({
+        skellist: [{ key: "c1" }],
+        cursor: "",
+        orders: [],
+        structure: [["name", { type: "str" }]],
+      })
+    )
+    vi.stubGlobal("fetch", fetchMock)
+    const opts = { immediate: false, cached: true, ttl: 3600 }
+
+    await useListFetch("items", { ...opts, structure: false }).execute()
+    fetchMock.mockClear()
+    const withStructure = useListFetch("items", { ...opts, structure: true })
+    await withStructure.execute()
+    const without = useListFetch("items", { ...opts, structure: false })
+    await without.execute()
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(Object.keys(withStructure.structure.value)).toEqual(["name"])
+    expect(without.structure.value).toEqual({})
   })
 
   it("uses group in URL: list/{group}", async () => {
@@ -563,7 +596,9 @@ describe("useListFetchAll", () => {
     fetchMock.mockClear()
     result.reset()
     await result.execute()
-    for (const u of listUrls(fetchMock)) expect(new URL(u, "http://x").searchParams.getAll("limit")).toEqual(["99"])
+    const urls2 = listUrls(fetchMock)
+    expect(urls2).toHaveLength(2)
+    for (const u of urls2) expect(new URL(u, "http://x").searchParams.getAll("limit")).toEqual(["99"])
   })
 
   it("keeps the limit over a direct next()", async () => {
@@ -629,6 +664,33 @@ describe("useListFetchAll", () => {
       expect(sp.get("search")).toBe("x")
     }
     expect(new URL(urls[1], "http://x").searchParams.get("cursor")).toBe("c")
+  })
+
+  it("params replace cursor and limit of the custom url (one value each)", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      if (url.includes("/structure")) return jsonResponse({ viewSkel: {} })
+      if (!url.includes("cursor=next")) return jsonResponse({ skellist: [{ key: "p1" }], cursor: "next", orders: [] })
+      return jsonResponse({ skellist: [{ key: "p2" }], cursor: "", orders: [] })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = useListFetchAll("items", {
+      immediate: false,
+      url: `${BASE}/json/items/list?cursor=start&limit=5`,
+      params: { limit: 10, tag: ["a", "b"] },
+    })
+    await result.execute()
+    // first request: the fixed cursor of the url stays, the limit of params wins
+    const first = new URL(listUrls(fetchMock)[0], "http://x").searchParams
+    expect(first.getAll("cursor")).toEqual(["start"])
+    expect(first.getAll("limit")).toEqual(["10"])
+    expect(first.getAll("tag")).toEqual(["a", "b"])
+    // following page: the new cursor replaces the fixed one
+    const urls = listUrls(fetchMock)
+    expect(urls).toHaveLength(2)
+    const second = new URL(urls[1], "http://x").searchParams
+    expect(second.getAll("cursor")).toEqual(["next"])
+    expect(second.getAll("limit")).toEqual(["10"])
   })
 
   it("a limit in the custom url is not doubled", async () => {

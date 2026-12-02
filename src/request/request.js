@@ -143,13 +143,17 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
       // object or function returning one — e.g. X-VIUR-BONELIST, evaluated per
       // request so the caller can react to state changes.
       headers = null,
-      // page size sent as `limit` (the server default is 30); a `limit` in params wins.
-      // null sends none. Loading everything defaults to 99, the server maximum.
+      // page size sent as `limit` (the server default is 30); a `limit` in params or
+      // in `url` wins. null sends none. Loading everything defaults to 99, the
+      // server maximum. Only positive integers: viur-core reads limit=0 as "no limit".
       limit = all ? 99 : null,
       // false: do not fetch /structure at all, `structure` stays {}
       structure: withStructure = true,
     } = {}
   ) => {
+    if (limit !== null && !(Number.isInteger(limit) && limit > 0)) {
+      throw new TypeError(`limit must be a positive integer or null, got ${String(limit)}`)
+    }
     const data = ref([]) // skellist
     const structure = ref({})
     const cursor = ref("")
@@ -163,11 +167,16 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
     let _generation = 0
 
     function _buildUrl() {
-      const base = url ?? create_url({ controller, endpoint: group ? `list/${group}` : "list", renderer, version })
-      const qs = toSearchParams(params.value)
+      const full = url ?? create_url({ controller, endpoint: group ? `list/${group}` : "list", renderer, version })
+      // a custom url may carry a query and a fragment of its own: merge, don't append blindly
+      const [beforeHash, ...hashRest] = full.split("#")
+      const [base, ...queryRest] = beforeHash.split("?")
+      const qs = new URLSearchParams(queryRest.join("?"))
+      for (const [k, v] of toSearchParams(params.value)) qs.append(k, v)
       // added here, not stored in params, so filter()/reset() keep it
       if (limit !== null && !qs.has("limit")) qs.set("limit", limit)
-      return qs.toString() ? `${base}?${qs}` : base
+      const hash = hashRest.length ? `#${hashRest.join("#")}` : ""
+      return qs.toString() ? `${base}?${qs}${hash}` : `${base}${hash}`
     }
 
     /**
@@ -222,6 +231,17 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
               data.value = hit.data ?? hit.skellist ?? hit
               cursor.value = hit.meta?.cursor ?? hit.cursor ?? ""
               orders.value = hit.meta?.orders ?? hit.orders ?? []
+              // the entry may come from a caller that skipped the structure
+              if (withStructure) {
+                if (hit.structure) structure.value = normalizeStructure(hit.structure)
+                else {
+                  try {
+                    await _fetchStructure(_generation)
+                  } catch (error) {
+                    throw error
+                  }
+                }
+              }
               cancel()
               return { options, url }
             }
@@ -254,7 +274,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
           // Some installations deliver the structure along with the list
           // (compatibility flag `json.bone.structure.inlists`) — then the
           // separate call above was in vain, but this one is more current.
-          if (responseData.structure) {
+          if (withStructure && responseData.structure) {
             structure.value = normalizeStructure(responseData.structure)
           }
           cursor.value = responseData.meta?.cursor ?? ""

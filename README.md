@@ -86,6 +86,8 @@ import { useListFetch, useViewFetch, useEditFetch, useConfigStore, notify } from
 ```
 
 Full list: [`index.js`](./index.js), types: [`index.d.ts`](./index.d.ts).
+List paging (`limit`, default 99 for `useListFetchAll`) and the `structure: false`
+opt-out: [`docs/adr/request.md`](./docs/adr/request.md).
 
 ## Development
 

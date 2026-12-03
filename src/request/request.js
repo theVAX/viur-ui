@@ -309,7 +309,9 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
             }
             if (generation !== _generation) return ctx
           }
-          const list = responseData.data ?? []
+          // a hit may be a bare array (a GET of createControllerFetch, a server without
+          // envelope); the cache path always served it as the list
+          const list = responseData.data ?? (hit && Array.isArray(responseData) ? responseData : [])
           const values = [
             [cursor, responseData.meta?.cursor ?? ""],
             [orders, responseData.meta?.orders ?? []],

@@ -1726,6 +1726,19 @@ describe("useListFetch — cache hits take the guarded path of a response", () =
     expect(list.cursor.value).toBe("")
   })
 
+  // written by a list whose server answered with a bare array, or by a GET of
+  // createControllerFetch under the same url (listRootNodes answers with one)
+  it("a hit on a bare array entry serves the array as the list", async () => {
+    await setCached(`${BASE}/json/items/list`, [{ key: "r1" }, { key: "r2" }])
+    vi.stubGlobal("fetch", vi.fn())
+    const list = useListFetch("items", { ...opts, structure: false })
+
+    await list.execute()
+
+    expect(list.data.value).toEqual([{ key: "r1" }, { key: "r2" }])
+    expect(list.cursor.value).toBe("")
+  })
+
   it.each(["data", "cursor"])("a hit stops writing once a watcher on %s restarts the list", async (watched) => {
     await setCached(
       `${BASE}/json/items/list`,

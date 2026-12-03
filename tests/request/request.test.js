@@ -1886,6 +1886,64 @@ describe("paging belongs to the run it started in", () => {
   })
 })
 
+describe("params given as a query string or URLSearchParams", () => {
+  const listQueries = (fetchMock) =>
+    fetchMock.mock.calls
+      .map(([u]) => new URL(u))
+      .filter((u) => u.pathname.endsWith("/list"))
+      .map((u) => u.searchParams)
+
+  function emptyServer() {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ skellist: [], cursor: "" }))
+    vi.stubGlobal("fetch", fetchMock)
+    return fetchMock
+  }
+
+  it("useListFetchAll keeps a limit and the other keys of a query string", async () => {
+    const fetchMock = emptyServer()
+    const list = useListFetchAll("items", { immediate: false, structure: false, params: "tenant=a&limit=10" })
+    await list.execute()
+
+    const [query] = listQueries(fetchMock)
+    expect(query.getAll("limit")).toEqual(["10"])
+    expect(query.get("tenant")).toBe("a")
+    expect(list.params.value).toEqual({ tenant: "a", limit: "10" })
+  })
+
+  it("useListFetch keeps repeated keys of URLSearchParams, filter() takes a string", async () => {
+    const fetchMock = emptyServer()
+    const params = new URLSearchParams([
+      ["tag", "x"],
+      ["tag", "y"],
+      ["limit", "5"],
+    ])
+    const list = useListFetch("items", { immediate: false, structure: false, params })
+    await list.execute()
+    await list.filter("tenant=c")
+
+    const [first, second] = listQueries(fetchMock)
+    expect(first.getAll("tag")).toEqual(["x", "y"])
+    expect(first.getAll("limit")).toEqual(["5"])
+    expect([...second.keys()]).toEqual(["tenant"])
+    expect(list.params.value).toEqual({ tenant: "c" })
+  })
+
+  it("useTreeFetch takes a query string in params and filter()", async () => {
+    const fetchMock = emptyServer()
+    const tree = useTreeFetch("files", { immediate: false, structure: false, params: "orderby=name" })
+    await tree.execute()
+    await tree.filter("orderby=size")
+
+    const queries = listQueries(fetchMock)
+    expect(queries.map((q) => [q.get("skelType"), q.get("orderby"), [...q.keys()].length])).toEqual([
+      ["node", "name", 2],
+      ["leaf", "name", 2],
+      ["node", "size", 2],
+      ["leaf", "size", 2],
+    ])
+  })
+})
+
 describe("a failing cache lookup counts as a miss", () => {
   beforeEach(() => {
     vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(() => {

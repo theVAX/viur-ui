@@ -29,15 +29,33 @@ const controllerPath = (controller) => (Array.isArray(controller) ? controller.j
  */
 function toSearchParams(params) {
   if (!params) return new URLSearchParams()
-  const proto = Object.getPrototypeOf(params)
-  if (typeof params !== "object" || (proto !== Object.prototype && proto !== null)) {
-    return new URLSearchParams(params)
-  }
+  if (!isPlainObject(params)) return new URLSearchParams(params)
   const qs = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) {
     Array.isArray(v) ? v.forEach((item) => qs.append(k, item)) : qs.append(k, v)
   }
   return qs
+}
+
+function isPlainObject(value) {
+  const proto = typeof value === "object" && value !== null && Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
+/**
+ * List params as a plain object, the form filter()/reset()/next() spread and edit.
+ * A query string or `URLSearchParams` is read once (a repeated key becomes an array);
+ * an object spread would split a string into characters and drop URLSearchParams entries.
+ */
+function toParamsObject(params) {
+  if (!params || isPlainObject(params)) return { ...params }
+  const qs = new URLSearchParams(params)
+  const out = {}
+  for (const key of new Set(qs.keys())) {
+    const values = qs.getAll(key)
+    out[key] = values.length > 1 ? values : values[0]
+  }
+  return out
 }
 
 /**
@@ -159,7 +177,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
     const structure = ref({})
     const cursor = ref("")
     const orders = ref([])
-    const params = ref({ ...initialParams })
+    const params = ref(toParamsObject(initialParams))
     let _isNext = false
     // Bumped by execute()/reset(). A request remembers the generation it started
     // in; once a newer one exists it must not write anymore. Aborting alone is
@@ -409,7 +427,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
     }
 
     function filter(newParams) {
-      params.value = newParams
+      params.value = toParamsObject(newParams)
       return execute()
     }
 
@@ -449,7 +467,7 @@ export function useTreeFetch(
   controller,
   { params: initialParams = {}, parententry = null, all = false, ...listOptions } = {}
 ) {
-  const baseParams = { ...initialParams }
+  const baseParams = toParamsObject(initialParams)
   if (parententry) baseParams.parententry = parententry
 
   const listFetch = all ? useListFetchAll : useListFetch
@@ -513,7 +531,7 @@ export function useTreeFetch(
   }
 
   function filter(newParams) {
-    const { skelType: _, ...rest } = newParams
+    const { skelType: _, ...rest } = toParamsObject(newParams)
     return _both((l) => l.filter({ ...rest, skelType: l === nodes ? "node" : "leaf" }))
   }
 

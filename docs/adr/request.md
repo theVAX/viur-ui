@@ -52,8 +52,9 @@ login renders, `fetchConfig({ user })` after it; the tree comes from
 - The list fetch awaits `/structure` before the first `execute()` resolves. Callers that do
   not need it pass `structure: false`: no `/structure` request is made and `structure`
   stays `{}`, even if the response carries one. A cache hit serves its page
-  without a request and never sets `structure` (later pages of
-  `useListFetchAll` still load from the server).
+  without a request; `structure` comes only from a structure cached inline with
+  the list, and only with `structure: true` (later pages of `useListFetchAll`
+  still load from the server).
 - Mutating calls pass `secure: true`; the skey is fetched in batches of 10
   and appended by the layer. Never build a skey into the URL yourself.
 - After login and logout call `resetState()`: cached skeys belong to the old

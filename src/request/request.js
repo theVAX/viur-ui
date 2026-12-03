@@ -125,6 +125,12 @@ async function executeAndThrow(fetchResult, executeImpl) {
   }
 }
 
+/** fetch() for the list: a cache hit from beforeFetch is answered as a response, without network. */
+function _fetchOrHit(url, { cacheHit, ...init } = {}) {
+  if (!cacheHit) return globalThis.fetch(url, init)
+  return Promise.resolve(new Response(JSON.stringify(cacheHit), { headers: { "Content-Type": "application/json" } }))
+}
+
 function createControllerListFetch({ all = false, secure = false } = {}) {
   return (
     controller,
@@ -222,6 +228,16 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
       }
     }
 
+    /** Write one response as a snapshot: a sync watcher may restart the list on any
+     *  of these writes, everything after that belongs to the old run. */
+    function _publish(generation, values) {
+      for (const [target, value] of values) {
+        if (generation !== _generation) return false
+        target.value = value
+      }
+      return generation === _generation
+    }
+
     const listUrl = ref(_buildUrl())
 
     const useViurFetch = createFetch({
@@ -231,27 +247,26 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
         headers: { Accept: "application/json" },
       },
       options: {
-        async beforeFetch({ options, url, cancel }) {
+        async beforeFetch({ options, url }) {
+          // taken before the first await: the run belongs to the state it started in
+          const generation = _generation
+          const isNext = _isNext
           const extraHeaders = typeof headers === "function" ? headers() : headers
           if (extraHeaders) options.headers = { ...options.headers, ...extraHeaders }
-          if (cached && !_isNext) {
+          if (cached && !isNext) {
             const hit = await getCached(url, ttl).catch((error) => {
               throw error
             })
-            if (hit) {
-              data.value = hit.data ?? hit.skellist ?? hit
-              cursor.value = hit.meta?.cursor ?? hit.cursor ?? ""
-              orders.value = hit.meta?.orders ?? hit.orders ?? []
-              cancel()
-              return { options, url }
-            }
+            // answered by _fetchOrHit, so a hit runs through afterFetch, its generation
+            // checks and VueUse's finally like a response; cancel() would end the
+            // loading state of a newer run unconditionally
+            if (hit) return { options: { ...options, cacheHit: hit }, url, generation, isNext, hit: true }
           }
-          const generation = _generation
-          if (!secure) return { options, url, generation }
+          if (!secure) return { options, url, generation, isNext }
           try {
             const skey = await fetchSkeyToken(renderer)
             const separator = url.includes("?") ? "&" : "?"
-            return { url: `${url}${separator}skey=${skey}`, options, generation }
+            return { url: `${url}${separator}skey=${skey}`, options, generation, isNext }
           } catch (error) {
             throw error
           }
@@ -259,10 +274,11 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
         async afterFetch(ctx) {
           // Normalize v1/v2 up to the canonical v2 envelope, then read the list
           // payload from `data` and pagination from `meta`.
-          const { generation } = ctx.context
+          const { generation, isNext, hit } = ctx.context
           if (generation !== _generation) return ctx
           const responseData = normalizeEnvelope(ctx.data)
-          if (!_isNext && withStructure) {
+          // a hit has its inline structure or none, it costs no /structure request
+          if (!isNext && withStructure && !hit) {
             try {
               await _fetchStructure(generation)
             } catch (error) {
@@ -271,16 +287,19 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
             if (generation !== _generation) return ctx
           }
           const list = responseData.data ?? []
+          const values = [
+            [cursor, responseData.meta?.cursor ?? ""],
+            [orders, responseData.meta?.orders ?? []],
+            [data, isNext ? data.value.concat(list) : list],
+          ]
           // Some installations deliver the structure along with the list
           // (compatibility flag `json.bone.structure.inlists`) — then the
           // separate call above was in vain, but this one is more current.
           if (withStructure && responseData.structure) {
-            structure.value = normalizeStructure(responseData.structure)
+            values.unshift([structure, normalizeStructure(responseData.structure)])
           }
-          cursor.value = responseData.meta?.cursor ?? ""
-          orders.value = responseData.meta?.orders ?? []
-          data.value = _isNext ? data.value.concat(list) : list
-          if (cached && !_isNext) {
+          if (!_publish(generation, values)) return ctx
+          if (cached && !isNext && !hit) {
             const entityKeys = list.map((s) => s.key).filter(Boolean)
             await setCached(ctx.url ?? listUrl.value, responseData, entityKeys).catch((error) => {
               throw error
@@ -307,7 +326,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
     })
 
     // all=true starts through our own execute() below, which loads every page
-    const fetchOptions = { immediate: immediate && !all }
+    const fetchOptions = { immediate: immediate && !all, fetch: _fetchOrHit }
     const { isFetching, isFinished, error, execute: _execute, abort } = useViurFetch(listUrl, fetchOptions).json()
 
     /** Everything loaded: last response is in and no cursor left open. From here

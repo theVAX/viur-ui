@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from "vitest"
+import { watch } from "vue"
 import { IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb"
 import {
   useListFetch,
@@ -1693,6 +1694,105 @@ describe("useListFetch — superseded runs do not write", () => {
 
     expect(list.data.value).toEqual([{ key: "b1" }])
     expect(list.error.value).toBeNull()
+  })
+})
+
+function deferred() {
+  let resolve
+  const promise = new Promise((r) => (resolve = r))
+  return { promise, resolve }
+}
+
+describe("useListFetch — cache hits take the guarded path of a response", () => {
+  const opts = { immediate: false, cached: true, ttl: 3600 }
+  const listEnvelope = (data, { cursor = "", orders = [], structure } = {}) => ({
+    version: 2,
+    datatype: "list",
+    data,
+    meta: { cursor, orders },
+    ...(structure ? { structure } : {}),
+  })
+
+  it("a hit that arrives after reset() writes nothing", async () => {
+    await setCached(`${BASE}/json/items/list`, listEnvelope([{ key: "old" }], { cursor: "c-old" }))
+    vi.stubGlobal("fetch", vi.fn())
+    const list = useListFetch("items", { ...opts, structure: false })
+
+    const run = list.execute()
+    list.reset()
+    await run
+
+    expect(list.data.value).toEqual([])
+    expect(list.cursor.value).toBe("")
+  })
+
+  it.each(["data", "cursor"])("a hit stops writing once a watcher on %s restarts the list", async (watched) => {
+    await setCached(
+      `${BASE}/json/items/list`,
+      listEnvelope([{ key: "x1" }], { cursor: "c9", orders: [["name", "asc"]] })
+    )
+    vi.stubGlobal("fetch", vi.fn())
+    const list = useListFetch("items", { ...opts, structure: false })
+    let restarted = false
+    watch(
+      list[watched],
+      (value) => {
+        if (value.length && !restarted) {
+          restarted = true
+          list.reset()
+        }
+      },
+      { flush: "sync" }
+    )
+
+    await list.execute()
+
+    expect(restarted).toBe(true)
+    expect(list.data.value).toEqual([])
+    expect(list.cursor.value).toBe("")
+    expect(list.orders.value).toEqual([])
+  })
+
+  it("a true reader takes the inline structure a false writer cached, a false reader does not", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      if (url.includes("/structure")) return jsonResponse({ viewSkel: { other: { type: "str" } } })
+      return jsonResponse({ skellist: [{ key: "c1" }], cursor: "", orders: [], structure: { name: { type: "str" } } })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    await useListFetch("items", { ...opts, structure: false }).execute()
+    fetchMock.mockClear()
+
+    const trueReader = useListFetch("items", { ...opts, structure: true })
+    await trueReader.execute()
+    const falseReader = useListFetch("items", { ...opts, structure: false })
+    await falseReader.execute()
+
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(trueReader.data.value).toEqual([{ key: "c1" }])
+    expect(trueReader.structure.value).toEqual({ name: { type: "str" } })
+    expect(falseReader.structure.value).toEqual({})
+  })
+
+  it("a superseded hit does not end the loading state of the newer run", async () => {
+    await setCached(`${BASE}/json/items/list?tenant=a`, listEnvelope([{ key: "a1" }]))
+    const heldB = deferred()
+    const fetchMock = vi.fn().mockImplementation(() => heldB.promise)
+    vi.stubGlobal("fetch", fetchMock)
+    const list = useListFetch("items", { ...opts, structure: false, params: { tenant: "a" } })
+    let restarted
+    watch(list.data, (value) => {
+      if (value[0]?.key === "a1") restarted = list.filter({ tenant: "b" })
+    })
+
+    await list.execute()
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    expect(list.isFetching.value).toBe(true)
+    expect(list.complete.value).toBe(false)
+
+    heldB.resolve(jsonResponse({ skellist: [{ key: "b1" }], cursor: "", orders: [] }))
+    await restarted
+    expect(list.isFetching.value).toBe(false)
+    expect(list.data.value).toEqual([{ key: "b1" }])
   })
 })
 

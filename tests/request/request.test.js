@@ -1998,6 +1998,47 @@ describe("an error belongs to the run it happened in", () => {
   })
 })
 
+describe("createControllerFetch — cache hits", () => {
+  const viewUrl = `${BASE}/json/items/view?key=k1`
+
+  it("a superseded hit does not end the loading state of the newer run", async () => {
+    await setCached(viewUrl, { version: 2, action: "view", status: "success", data: { key: "k1", v: "old" } })
+    const held = deferred()
+    const fetchMock = vi.fn().mockImplementation(() => held.promise)
+    vi.stubGlobal("fetch", fetchMock)
+    const view = useViewFetch("items", "/", { key: "k1" }, { cached: true, ttl: 3600, immediate: false })
+
+    // a finished request resolves only once isFinished: awaiting `first` here
+    // would wait for the second run
+    const first = view.execute()
+    // IndexedDB runs these in order: the first lookup hits, the second misses
+    const cleared = clearCache()
+    const second = view.execute()
+    await cleared
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+    expect(view.isFetching.value).toBe(true)
+
+    held.resolve(jsonResponse({ action: "view", values: { key: "k1", v: "new" } }))
+    await Promise.all([first, second])
+    expect(view.isFetching.value).toBe(false)
+    expect(view.data.value.data).toEqual({ key: "k1", v: "new" })
+  })
+
+  it("a hit is in data once the run is finished, and is not written back", async () => {
+    await setCached(viewUrl, { version: 2, action: "view", status: "success", data: { key: "k1" } })
+    vi.stubGlobal("fetch", vi.fn())
+    const putSpy = vi.spyOn(IDBObjectStore.prototype, "put")
+    const view = useViewFetch("items", "/", { key: "k1" }, { cached: true, ttl: 3600, immediate: false })
+
+    await view.execute()
+
+    expect(view.isFinished.value).toBe(true)
+    expect(view.data.value.data).toEqual({ key: "k1" })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(putSpy).not.toHaveBeenCalled()
+  })
+})
+
 describe("a failing cache lookup counts as a miss", () => {
   beforeEach(() => {
     vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(() => {

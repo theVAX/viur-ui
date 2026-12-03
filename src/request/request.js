@@ -1,4 +1,4 @@
-import { ref, computed, watch } from "vue"
+import { ref, computed } from "vue"
 import { createFetch } from "@vueuse/core"
 import { getCached, setCached, invalidateByKey, clearCache } from "./cache.js"
 import { normalizeStructure } from "./skel.js"
@@ -150,7 +150,9 @@ async function executeAndThrow(fetchResult, executeImpl) {
   }
 }
 
-/** fetch() for the list: a cache hit from beforeFetch is answered as a response, without network. */
+/** fetch() of the request layer: a cache hit from beforeFetch is answered as a response, without
+ *  network. A hit then ends like any request, in VueUse's finally, which ends loading only for the
+ *  current run; cancel() would end it unconditionally, also for a newer run. */
 function _fetchOrHit(url, { cacheHit, ...init } = {}) {
   if (!cacheHit) return globalThis.fetch(url, init)
   return Promise.resolve(new Response(JSON.stringify(cacheHit), { headers: { "Content-Type": "application/json" } }))
@@ -646,7 +648,6 @@ export function createControllerFetch({
 
     // Stable cache key: base URL + data params, skey excluded so it stays consistent across requests
     let _cacheKey = null
-    let _cachedHit = null
 
     const fetchReturn = createFetch({
       baseUrl: "",
@@ -655,7 +656,7 @@ export function createControllerFetch({
         headers: { Accept: "application/json" },
       },
       options: {
-        async beforeFetch({ options, url, cancel }) {
+        async beforeFetch({ options, url }) {
           // useFetch keeps the response of an earlier execute(): a network error of this call must not be
           // classified (or reported) by the status of that old one
           fetchReturn.response.value = null
@@ -681,11 +682,7 @@ export function createControllerFetch({
 
             if (cached) {
               const hit = await getCached(_cacheKey, ttl).catch(cacheLookupFailed)
-              if (hit) {
-                _cachedHit = hit
-                cancel()
-                return { url, options }
-              }
+              if (hit) return { url, options: { ...options, cacheHit: hit }, hit: true }
             }
 
             const finalUrl = skeyToken
@@ -733,6 +730,8 @@ export function createControllerFetch({
           return ctx
         },
         async afterFetch(ctx) {
+          // a hit is the stored, normalized body: no message, no cache write
+          if (ctx.context.hit) return ctx
           // Normalize v1/v2 up to the canonical v2 envelope so downstream
           // consumers (and cache/invalidation below) read the entity from `data`.
           ctx.data = normalizeEnvelope(ctx.data)
@@ -764,20 +763,10 @@ export function createControllerFetch({
           return ctx
         },
       },
-    })(args, { immediate }).json()
+    })(args, { immediate, fetch: _fetchOrHit }).json()
 
     const _execute = fetchReturn.execute
     fetchReturn.execute = () => executeAndThrow(fetchReturn, _execute)
-
-    // When a cache hit cancelled the fetch, isFinished fires but data is null.
-    // Apply the cached value once isFinished becomes true.
-    const stop = watch(fetchReturn.isFinished, (finished) => {
-      if (finished && _cachedHit !== null) {
-        fetchReturn.data.value = _cachedHit
-        _cachedHit = null
-        stop()
-      }
-    })
 
     return fetchReturn
   }

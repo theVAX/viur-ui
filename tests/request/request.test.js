@@ -1884,6 +1884,26 @@ describe("paging belongs to the run it started in", () => {
     expect(tree.data.value.map((e) => e.key)).toEqual(["n-p2", "l-p2"])
     expect(tree.nodes.cursor.value).toBe("n1")
   })
+
+  it("tree nextAll() goes on after an empty page with a new cursor", async () => {
+    const nodePages = { "": [["n1"], "a"], a: [[], "b"], b: [["n2"], ""] }
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url) => {
+        const query = new URL(url).searchParams
+        if (query.get("skelType") === "leaf") return jsonResponse({ skellist: [], cursor: "" })
+        const [keys, cursor] = nodePages[query.get("cursor") ?? ""]
+        return jsonResponse({ skellist: keys.map((key) => ({ key })), cursor })
+      })
+    )
+    const tree = useTreeFetch("files", { immediate: false, structure: false })
+    await tree.execute()
+
+    await tree.nextAll()
+
+    expect(tree.data.value.map((e) => e.key)).toEqual(["n1", "n2"])
+    expect(tree.complete.value).toBe(true)
+  })
 })
 
 describe("params given as a query string or URLSearchParams", () => {

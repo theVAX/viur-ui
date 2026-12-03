@@ -190,6 +190,9 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
     const structure = ref({})
     const cursor = ref("")
     const orders = ref([])
+    // Ours, not VueUse's: VueUse stores what onFetchError returns after an await and
+    // without checking its run, so a superseded run would overwrite a newer error.
+    const error = ref(null)
     const params = ref(toParamsObject(initialParams))
     let _isNext = false
     // Bumped by execute()/reset(). A request remembers the generation it started
@@ -276,6 +279,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
           // taken before the first await: the run belongs to the state it started in
           const generation = _generation
           const isNext = _isNext
+          error.value = null
           const extraHeaders = typeof headers === "function" ? headers() : headers
           if (extraHeaders) options.headers = { ...options.headers, ...extraHeaders }
           if (cached && !isNext) {
@@ -334,12 +338,11 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
           return ctx
         },
         onFetchError(ctx) {
-          // A superseded or aborted request is no failure: keep the current
-          // error as it is (null for the run that replaced this one).
-          if (ctx.context.generation !== _generation || ctx.error?.name === "AbortError") {
-            return { ...ctx, error: error.value }
-          }
+          // A superseded or aborted request is no failure: `error` stays with the
+          // current run.
+          if (ctx.context.generation !== _generation || ctx.error?.name === "AbortError") return ctx
           ctx.error = new HTTPError(ctx.response?.status, ctx.response?.statusText, ctx.error?.message, ctx.response)
+          error.value = ctx.error
           if (messages) {
             notify(
               requestMessage({ method: "GET", endpoint: "list", module: controllerPath(controller), error: ctx.error })
@@ -352,7 +355,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
 
     // all=true starts through our own execute() below, which loads every page
     const fetchOptions = { immediate: immediate && !all, fetch: _fetchOrHit }
-    const { isFetching, isFinished, error, execute: _execute, abort } = useViurFetch(listUrl, fetchOptions).json()
+    const { isFetching, isFinished, execute: _execute, abort } = useViurFetch(listUrl, fetchOptions).json()
 
     /** Everything loaded: last response is in and no cursor left open. From here
      *  on, sorting/filtering may run locally on the dataset. */

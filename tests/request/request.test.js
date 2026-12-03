@@ -1698,9 +1698,9 @@ describe("useListFetch — superseded runs do not write", () => {
 })
 
 function deferred() {
-  let resolve
-  const promise = new Promise((r) => (resolve = r))
-  return { promise, resolve }
+  let resolve, reject
+  const promise = new Promise((res, rej) => ((resolve = res), (reject = rej)))
+  return { promise, resolve, reject }
 }
 
 describe("useListFetch — cache hits take the guarded path of a response", () => {
@@ -1974,6 +1974,27 @@ describe("params given as a query string or URLSearchParams", () => {
       ["node", "size", 2],
       ["leaf", "size", 2],
     ])
+  })
+})
+
+describe("an error belongs to the run it happened in", () => {
+  it("a superseded run that fails after the newer one keeps the newer error", async () => {
+    const runs = [deferred(), deferred()]
+    const fetchMock = vi.fn().mockImplementation(() => runs[fetchMock.mock.calls.length - 1].promise)
+    vi.stubGlobal("fetch", fetchMock)
+    const list = useListFetch("items", { immediate: false, structure: false, messages: false })
+
+    const first = list.execute().catch(() => {})
+    const second = list.execute()
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    // the newer request fails first, the aborted older one right after
+    runs[1].reject(new TypeError("Failed to fetch"))
+    runs[0].reject(new DOMException("aborted", "AbortError"))
+    await expect(second).rejects.toBeInstanceOf(HTTPError)
+    await first
+
+    expect(list.error.value).toBeInstanceOf(HTTPError)
+    expect(list.isFinished.value).toBe(true)
   })
 })
 

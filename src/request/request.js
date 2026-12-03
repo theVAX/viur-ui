@@ -113,6 +113,13 @@ async function fetchSkeyToken(renderer) {
   }
 }
 
+/** A failed cache lookup is a miss: thrown in beforeFetch it would skip VueUse's catch/finally
+ *  and leave the request loading for good. */
+function cacheLookupFailed(error) {
+  console.warn("[request] cache lookup failed", error)
+  return null
+}
+
 async function executeAndThrow(fetchResult, executeImpl) {
   try {
     await executeImpl()
@@ -254,9 +261,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
           const extraHeaders = typeof headers === "function" ? headers() : headers
           if (extraHeaders) options.headers = { ...options.headers, ...extraHeaders }
           if (cached && !isNext) {
-            const hit = await getCached(url, ttl).catch((error) => {
-              throw error
-            })
+            const hit = await getCached(url, ttl).catch(cacheLookupFailed)
             // answered by _fetchOrHit, so a hit runs through afterFetch, its generation
             // checks and VueUse's finally like a response; cancel() would end the
             // loading state of a newer run unconditionally
@@ -627,9 +632,7 @@ export function createControllerFetch({
             _cacheKey = qs ? `${base}?${qs}` : base
 
             if (cached) {
-              const hit = await getCached(_cacheKey, ttl).catch((error) => {
-                throw error
-              })
+              const hit = await getCached(_cacheKey, ttl).catch(cacheLookupFailed)
               if (hit) {
                 _cachedHit = hit
                 cancel()

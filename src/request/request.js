@@ -384,17 +384,36 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
       }
     }
 
-    /** Load one more page; detects the ViUR end (empty page with the same
-     *  cursor marker) and then clears the cursor. Returns true on progress. */
-    async function _advance() {
+    // Page loads queue up: two at once would send the same cursor, and the
+    // second request would abort the first.
+    let _advancing = Promise.resolve()
+
+    /** Load one more page for the run `generation`; detects the ViUR end (empty
+     *  page with the same cursor marker) and then clears the cursor. Returns true
+     *  on progress, false at the end or once execute()/filter()/reset() restarted
+     *  the list. */
+    function _advance(generation) {
       try {
-        if (!cursor.value) return false
+        const run = _advancing.then(() => _advanceOnce(generation))
+        // the queue goes on after a failed page; the caller still gets the error
+        _advancing = run.catch(() => {})
+        return run
+      } catch (error) {
+        throw error
+      }
+    }
+
+    async function _advanceOnce(generation) {
+      try {
+        if (generation !== _generation || !cursor.value) return false
         const before = data.value.length
         const cursorBefore = cursor.value
         params.value = { ...params.value, cursor: cursor.value }
         _isNext = true
         listUrl.value = _buildUrl()
         await executeAndThrow(fetchResult, _execute)
+        // the state belongs to the newer run now, its end is not ours to declare
+        if (generation !== _generation) return false
         if (data.value.length === before && cursor.value === cursorBefore) {
           cursor.value = ""
           return false
@@ -409,10 +428,11 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
      *  handler of the DataTable cursor bar: `@load-more="({ pages }) =>
      *  pages === 'all' ? list.nextAll() : list.next(pages)"`. */
     async function next(pages = 1) {
+      const generation = _generation
       try {
         let remaining = pages
         while (remaining-- > 0) {
-          if (!(await _advance())) return
+          if (!(await _advance(generation))) return
         }
       } catch (error) {
         throw error
@@ -423,8 +443,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
     async function nextAll() {
       const generation = _generation
       try {
-        // stops when execute()/filter()/reset() restarts the list meanwhile
-        while (generation === _generation && (await _advance())) {
+        while (await _advance(generation)) {
           /* until the end */
         }
       } catch (error) {
@@ -480,6 +499,10 @@ export function useTreeFetch(
   const nodes = listFetch(controller, { ...listOptions, params: { ...baseParams, skelType: "node" } })
   const leaves = listFetch(controller, { ...listOptions, params: { ...baseParams, skelType: "leaf" } })
 
+  // Bumped by execute()/filter()/reset(): paging that started before must not
+  // go on with the leaves of the restarted tree.
+  let _generation = 0
+
   const data = computed(() => [
     ...nodes.data.value.map((skel) => ({ ...skel, skelType: "node" })),
     ...leaves.data.value.map((skel) => ({ ...skel, skelType: "leaf" })),
@@ -497,6 +520,7 @@ export function useTreeFetch(
   }
 
   function execute() {
+    _generation++
     return _both((l) => l.execute())
   }
 
@@ -514,9 +538,10 @@ export function useTreeFetch(
   }
 
   async function next() {
+    const generation = _generation
     try {
       if (nodes.cursor.value && (await _nextOf(nodes))) return
-      if (leaves.cursor.value) await _nextOf(leaves)
+      if (generation === _generation && leaves.cursor.value) await _nextOf(leaves)
     } catch (error) {
       throw error
     }
@@ -524,19 +549,18 @@ export function useTreeFetch(
 
   /** Load all remaining pages of both lists ("load everything"). */
   async function nextAll() {
+    const generation = _generation
     try {
-      while (nodes.cursor.value) {
-        if (!(await _nextOf(nodes))) break
-      }
-      while (leaves.cursor.value) {
-        if (!(await _nextOf(leaves))) break
-      }
+      // each list stops by itself when it restarts, and counts a new cursor as progress
+      await nodes.nextAll()
+      if (generation === _generation) await leaves.nextAll()
     } catch (error) {
       throw error
     }
   }
 
   function filter(newParams) {
+    _generation++
     const { skelType: _, ...rest } = newParams
     return _both((l) => l.filter({ ...rest, skelType: l === nodes ? "node" : "leaf" }))
   }
@@ -547,6 +571,7 @@ export function useTreeFetch(
   }
 
   function reset() {
+    _generation++
     nodes.reset()
     leaves.reset()
   }

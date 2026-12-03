@@ -1796,6 +1796,96 @@ describe("useListFetch — cache hits take the guarded path of a response", () =
   })
 })
 
+describe("paging belongs to the run it started in", () => {
+  const listUrls = (fetchMock) =>
+    fetchMock.mock.calls.map(([u]) => new URL(u)).filter((u) => u.pathname.endsWith("/list"))
+
+  function heldNextServer({ restartCursor }) {
+    const held = deferred()
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      const query = new URL(url).searchParams
+      if (query.get("cursor") === "c1") return held.promise
+      const tenant = query.get("tenant")
+      return jsonResponse({ skellist: [{ key: `${tenant}1` }], cursor: tenant === "a" ? "c1" : restartCursor })
+    })
+    return { fetchMock, held }
+  }
+
+  it("a next() superseded by filter() keeps the cursor of the newer list", async () => {
+    const { fetchMock, held } = heldNextServer({ restartCursor: "c1" })
+    vi.stubGlobal("fetch", fetchMock)
+    const list = useListFetch("items", { immediate: false, structure: false, params: { tenant: "a" } })
+    await list.execute()
+
+    const advancing = list.next()
+    await list.filter({ tenant: "b" })
+    held.resolve(jsonResponse({ skellist: [{ key: "a2" }], cursor: "c2" }))
+    await advancing
+
+    expect(list.data.value).toEqual([{ key: "b1" }])
+    expect(list.cursor.value).toBe("c1")
+    expect(list.complete.value).toBe(false)
+  })
+
+  it("next(pages) stops when the list restarts meanwhile", async () => {
+    const { fetchMock, held } = heldNextServer({ restartCursor: "bc" })
+    vi.stubGlobal("fetch", fetchMock)
+    const list = useListFetch("items", { immediate: false, structure: false, params: { tenant: "a" } })
+    await list.execute()
+
+    const advancing = list.next(3)
+    await list.filter({ tenant: "b" })
+    held.resolve(jsonResponse({ skellist: [{ key: "a2" }], cursor: "c2" }))
+    await advancing
+
+    expect(listUrls(fetchMock).filter((u) => u.searchParams.get("cursor") === "bc")).toHaveLength(0)
+    expect(list.data.value).toEqual([{ key: "b1" }])
+    expect(list.cursor.value).toBe("bc")
+  })
+
+  it("two next() calls at once load two pages one after the other", async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      const page = Number((new URL(url).searchParams.get("cursor") ?? "c0").slice(1)) + 1
+      return jsonResponse({ skellist: [{ key: `e${page}` }], cursor: `c${page}` })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    const list = useListFetch("items", { immediate: false, structure: false })
+    await list.execute()
+
+    await Promise.all([list.next(), list.next()])
+
+    expect(list.data.value.map((e) => e.key)).toEqual(["e1", "e2", "e3"])
+    expect(list.cursor.value).toBe("c3")
+  })
+
+  it.each(["next", "nextAll"])("tree %s() stops when the tree restarts meanwhile", async (method) => {
+    const held = deferred()
+    const fetchMock = vi.fn().mockImplementation(async (url) => {
+      const query = new URL(url).searchParams
+      const parent = query.get("parententry")
+      if (query.get("skelType") === "node") {
+        if (query.get("cursor")) return held.promise
+        return jsonResponse({ skellist: [{ key: `n-${parent}` }], cursor: "n1" })
+      }
+      if (query.get("cursor")) return jsonResponse({ skellist: [{ key: `l2-${parent}` }], cursor: "" })
+      return jsonResponse({ skellist: [{ key: `l-${parent}` }], cursor: "l1" })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+    const tree = useTreeFetch("files", { parententry: "p1", immediate: false, structure: false })
+    await tree.execute()
+
+    const loading = tree[method]()
+    await tree.open("p2")
+    held.resolve(jsonResponse({ skellist: [{ key: "n-old" }], cursor: "" }))
+    await loading
+
+    const leafPages = listUrls(fetchMock).filter((u) => u.searchParams.get("skelType") === "leaf")
+    expect(leafPages.filter((u) => u.searchParams.get("cursor"))).toHaveLength(0)
+    expect(tree.data.value.map((e) => e.key)).toEqual(["n-p2", "l-p2"])
+    expect(tree.nodes.cursor.value).toBe("n1")
+  })
+})
+
 describe("a failing cache lookup counts as a miss", () => {
   beforeEach(() => {
     vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(() => {

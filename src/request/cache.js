@@ -27,6 +27,16 @@ async function _openDb() {
   })
 }
 
+// A transaction can abort after its request succeeded (quota, versionchange, close): then only
+// `abort` fires, no `error`, and a promise waiting for `complete` would stay pending for good.
+function _txDone(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = resolve
+    tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(tx.error ?? new DOMException("Transaction aborted", "AbortError"))
+  })
+}
+
 async function _dbGet(cacheKey) {
   try {
     const db = await _openDb()
@@ -44,12 +54,9 @@ async function _dbGet(cacheKey) {
 async function _dbPut(entry) {
   try {
     const db = await _openDb()
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readwrite")
-      tx.objectStore(STORE_NAME).put(entry)
-      tx.oncomplete = resolve
-      tx.onerror = () => reject(tx.error)
-    })
+    const tx = db.transaction(STORE_NAME, "readwrite")
+    tx.objectStore(STORE_NAME).put(entry)
+    return _txDone(tx)
   } catch (error) {
     throw error
   }
@@ -58,12 +65,9 @@ async function _dbPut(entry) {
 async function _dbDelete(cacheKey) {
   try {
     const db = await _openDb()
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readwrite")
-      tx.objectStore(STORE_NAME).delete(cacheKey)
-      tx.oncomplete = resolve
-      tx.onerror = () => reject(tx.error)
-    })
+    const tx = db.transaction(STORE_NAME, "readwrite")
+    tx.objectStore(STORE_NAME).delete(cacheKey)
+    return _txDone(tx)
   } catch (error) {
     throw error
   }
@@ -86,12 +90,9 @@ async function _dbGetAll() {
 async function _dbClear() {
   try {
     const db = await _openDb()
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readwrite")
-      tx.objectStore(STORE_NAME).clear()
-      tx.oncomplete = resolve
-      tx.onerror = () => reject(tx.error)
-    })
+    const tx = db.transaction(STORE_NAME, "readwrite")
+    tx.objectStore(STORE_NAME).clear()
+    return _txDone(tx)
   } catch (error) {
     throw error
   }

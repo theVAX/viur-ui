@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from "vitest"
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb"
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
+import { IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb"
 import { getCached, setCached, invalidateByKey, clearCache } from "../../src/request/cache.js"
 
 // Reset IndexedDB and module-level state before each test
@@ -123,5 +123,40 @@ describe("clearCache", () => {
     await setCached("http://api.test/view/ent6", { fresh: true }, ["ent6"])
     await invalidateByKey("ent6")
     expect(await getCached("http://api.test/view/ent6", 0)).toBeNull()
+  })
+})
+
+// ─── aborted transactions ─────────────────────────────────────────────────────
+
+describe("a transaction aborted after its request succeeded", () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  // the request succeeds, then the transaction aborts: only `abort` fires, no `error`
+  function abortAfterSuccess(method) {
+    const original = IDBObjectStore.prototype[method]
+    vi.spyOn(IDBObjectStore.prototype, method).mockImplementation(function (...args) {
+      const req = original.apply(this, args)
+      req.addEventListener("success", () => this.transaction.abort())
+      return req
+    })
+  }
+  const settledWithin = (promise, ms = 200) =>
+    Promise.race([
+      promise.then(
+        () => "resolved",
+        () => "rejected"
+      ),
+      new Promise((resolve) => setTimeout(() => resolve("pending"), ms)),
+    ])
+
+  it("rejects setCached instead of leaving it pending", async () => {
+    abortAfterSuccess("put")
+    expect(await settledWithin(setCached("http://api.test/abort", { a: 1 }))).toBe("rejected")
+  })
+
+  it("rejects clearCache instead of leaving it pending", async () => {
+    await setCached("http://api.test/abort", { a: 1 })
+    abortAfterSuccess("clear")
+    expect(await settledWithin(clearCache())).toBe("rejected")
   })
 })

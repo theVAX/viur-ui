@@ -305,9 +305,10 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
           data.value = _isNext ? data.value.concat(list) : list
           if (cached && !_isNext) {
             const entityKeys = list.map((s) => s.key).filter(Boolean)
-            await setCached(ctx.url ?? listUrl.value, responseData, entityKeys).catch((error) => {
-              throw error
-            })
+            // the server already answered: a failing cache must not turn that into an error
+            await setCached(ctx.url ?? listUrl.value, responseData, entityKeys).catch((error) =>
+              console.warn("[request] cache update failed", error)
+            )
           }
           ctx.data = data.value
           return ctx

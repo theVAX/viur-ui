@@ -1791,6 +1791,28 @@ describe("a failing cache lookup counts as a miss", () => {
   })
 })
 
+describe("a failing cache write keeps the server answer", () => {
+  it("useListFetch keeps the list and reports no error", async () => {
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
+      throw new Error("IndexedDB full")
+    })
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async () => jsonResponse({ skellist: [{ key: "n1" }], cursor: "c1", orders: [] }))
+    )
+    const list = useListFetch("items", { immediate: false, cached: true, ttl: 3600, structure: false })
+
+    await list.execute()
+
+    expect(list.data.value).toEqual([{ key: "n1" }])
+    expect(list.cursor.value).toBe("c1")
+    expect(list.error.value).toBeNull()
+    expect(list.isFetching.value).toBe(false)
+    expect(warn).toHaveBeenCalled()
+  })
+})
+
 // ─── the account of the document ──────────────────────────────────────────────
 // The pinned account is module state: request layer and account module are loaded afresh per test.
 

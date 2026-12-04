@@ -29,17 +29,15 @@ const controllerPath = (controller) => (Array.isArray(controller) ? controller.j
  */
 function toSearchParams(params) {
   if (!params) return new URLSearchParams()
-  if (!isPlainObject(params)) return new URLSearchParams(params)
+  const proto = Object.getPrototypeOf(params)
+  if (typeof params !== "object" || (proto !== Object.prototype && proto !== null)) {
+    return new URLSearchParams(params)
+  }
   const qs = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) {
     Array.isArray(v) ? v.forEach((item) => qs.append(k, item)) : qs.append(k, v)
   }
   return qs
-}
-
-function isPlainObject(value) {
-  const proto = typeof value === "object" && value !== null && Object.getPrototypeOf(value)
-  return proto === Object.prototype || proto === null
 }
 
 /**
@@ -48,14 +46,15 @@ function isPlainObject(value) {
  * an object spread would split a string into characters and drop URLSearchParams entries.
  */
 function toParamsObject(params) {
-  if (!params || isPlainObject(params)) return { ...params }
+  if (typeof params !== "string" && !(params instanceof URLSearchParams)) return { ...params }
   const qs = new URLSearchParams(params)
-  const out = {}
-  for (const key of new Set(qs.keys())) {
-    const values = qs.getAll(key)
-    out[key] = values.length > 1 ? values : values[0]
-  }
-  return out
+  // fromEntries defines own properties: a key "__proto__" stays a key and cannot set the prototype
+  return Object.fromEntries(
+    [...new Set(qs.keys())].map((key) => {
+      const values = qs.getAll(key)
+      return [key, values.length > 1 ? values : values[0]]
+    })
+  )
 }
 
 /**

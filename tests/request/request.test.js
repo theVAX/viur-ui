@@ -1738,6 +1738,28 @@ describe("params given as a query string or URLSearchParams", () => {
     expect(list.params.value).toEqual({ tenant: "c" })
   })
 
+  it("spreads an object of another prototype as before, arrays stay repeated keys", async () => {
+    const fetchMock = emptyServer()
+    // stands in for a plain object from another realm (iframe, worker): its prototype is not ours
+    const params = Object.assign(Object.create({ inherited: "no" }), { tag: ["a", "b"] })
+    const list = useListFetch("items", { immediate: false, structure: false, params })
+    await list.execute()
+
+    const [query] = listQueries(fetchMock)
+    expect(query.getAll("tag")).toEqual(["a", "b"])
+    expect(query.has("inherited")).toBe(false)
+  })
+
+  it("reads __proto__ in a query string as a key, not as the prototype", async () => {
+    const fetchMock = emptyServer()
+    const list = useListFetch("items", { immediate: false, structure: false, params: "__proto__=x&__proto__=y" })
+    await list.execute()
+
+    expect(Object.getPrototypeOf(list.params.value)).toBe(Object.prototype)
+    expect(Object.hasOwn(list.params.value, "__proto__")).toBe(true)
+    expect(listQueries(fetchMock)[0].getAll("__proto__")).toEqual(["x", "y"])
+  })
+
   it("useTreeFetch takes a query string in params and filter()", async () => {
     const fetchMock = emptyServer()
     const tree = useTreeFetch("files", { immediate: false, structure: false, params: "orderby=name" })

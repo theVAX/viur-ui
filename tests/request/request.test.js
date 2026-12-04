@@ -1696,6 +1696,145 @@ describe("useListFetch — superseded runs do not write", () => {
   })
 })
 
+describe("params given as a query string or URLSearchParams", () => {
+  const listQueries = (fetchMock) =>
+    fetchMock.mock.calls
+      .map(([u]) => new URL(u))
+      .filter((u) => u.pathname.endsWith("/list"))
+      .map((u) => u.searchParams)
+
+  function emptyServer() {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({ skellist: [], cursor: "" }))
+    vi.stubGlobal("fetch", fetchMock)
+    return fetchMock
+  }
+
+  it("useListFetchAll keeps a limit and the other keys of a query string", async () => {
+    const fetchMock = emptyServer()
+    const list = useListFetchAll("items", { immediate: false, structure: false, params: "tenant=a&limit=10" })
+    await list.execute()
+
+    const [query] = listQueries(fetchMock)
+    expect(query.getAll("limit")).toEqual(["10"])
+    expect(query.get("tenant")).toBe("a")
+    expect(list.params.value).toEqual({ tenant: "a", limit: "10" })
+  })
+
+  it("useListFetch keeps repeated keys of URLSearchParams, filter() takes a string", async () => {
+    const fetchMock = emptyServer()
+    const params = new URLSearchParams([
+      ["tag", "x"],
+      ["tag", "y"],
+      ["limit", "5"],
+    ])
+    const list = useListFetch("items", { immediate: false, structure: false, params })
+    await list.execute()
+    await list.filter("tenant=c")
+
+    const [first, second] = listQueries(fetchMock)
+    expect(first.getAll("tag")).toEqual(["x", "y"])
+    expect(first.getAll("limit")).toEqual(["5"])
+    expect([...second.keys()]).toEqual(["tenant"])
+    expect(list.params.value).toEqual({ tenant: "c" })
+  })
+
+  it("spreads an object of another prototype as before, arrays stay repeated keys", async () => {
+    const fetchMock = emptyServer()
+    // stands in for a plain object from another realm (iframe, worker): its prototype is not ours
+    const params = Object.assign(Object.create({ inherited: "no" }), { tag: ["a", "b"] })
+    const list = useListFetch("items", { immediate: false, structure: false, params })
+    await list.execute()
+
+    const [query] = listQueries(fetchMock)
+    expect(query.getAll("tag")).toEqual(["a", "b"])
+    expect(query.has("inherited")).toBe(false)
+  })
+
+  it("reads __proto__ in a query string as a key, not as the prototype", async () => {
+    const fetchMock = emptyServer()
+    const list = useListFetch("items", { immediate: false, structure: false, params: "__proto__=x&__proto__=y" })
+    await list.execute()
+
+    expect(Object.getPrototypeOf(list.params.value)).toBe(Object.prototype)
+    expect(Object.hasOwn(list.params.value, "__proto__")).toBe(true)
+    expect(listQueries(fetchMock)[0].getAll("__proto__")).toEqual(["x", "y"])
+  })
+
+  it("useTreeFetch takes a query string in params and filter()", async () => {
+    const fetchMock = emptyServer()
+    const tree = useTreeFetch("files", { immediate: false, structure: false, params: "orderby=name" })
+    await tree.execute()
+    await tree.filter("orderby=size")
+
+    const queries = listQueries(fetchMock)
+    expect(queries.map((q) => [q.get("skelType"), q.get("orderby"), [...q.keys()].length])).toEqual([
+      ["node", "name", 2],
+      ["leaf", "name", 2],
+      ["node", "size", 2],
+      ["leaf", "size", 2],
+    ])
+  })
+})
+
+describe("a failing cache lookup counts as a miss", () => {
+  beforeEach(() => {
+    vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(() => {
+      throw new Error("IndexedDB broken")
+    })
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+  })
+
+  it("useListFetch loads from the server and finishes", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async () => jsonResponse({ skellist: [{ key: "n1" }], cursor: "", orders: [] }))
+    )
+    const list = useListFetch("items", { immediate: false, cached: true, ttl: 3600, structure: false })
+
+    await list.execute()
+
+    expect(list.data.value).toEqual([{ key: "n1" }])
+    expect(list.isFetching.value).toBe(false)
+    expect(list.error.value).toBeNull()
+  })
+
+  it("useViewFetch loads from the server and finishes", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async () => jsonResponse({ action: "view", values: { key: "k1" } }))
+    )
+    const view = useViewFetch("items", "/", { key: "k1" }, { cached: true, ttl: 3600, immediate: false })
+
+    await view.execute()
+
+    expect(view.data.value.data).toEqual({ key: "k1" })
+    expect(view.isFetching.value).toBe(false)
+    expect(view.error.value).toBeNull()
+  })
+})
+
+describe("a failing cache write keeps the server answer", () => {
+  it("useListFetch keeps the list and reports no error", async () => {
+    vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(() => {
+      throw new Error("IndexedDB full")
+    })
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async () => jsonResponse({ skellist: [{ key: "n1" }], cursor: "c1", orders: [] }))
+    )
+    const list = useListFetch("items", { immediate: false, cached: true, ttl: 3600, structure: false })
+
+    await list.execute()
+
+    expect(list.data.value).toEqual([{ key: "n1" }])
+    expect(list.cursor.value).toBe("c1")
+    expect(list.error.value).toBeNull()
+    expect(list.isFetching.value).toBe(false)
+    expect(warn).toHaveBeenCalled()
+  })
+})
+
 // ─── the account of the document ──────────────────────────────────────────────
 // The pinned account is module state: request layer and account module are loaded afresh per test.
 

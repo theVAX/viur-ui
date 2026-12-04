@@ -19,12 +19,13 @@ export interface ListFetchInstance {
   next: (pages?: number) => Promise<void>
   /** load every remaining page */
   nextAll: () => Promise<void>
-  filter: (params: Record<string, any>) => Promise<any>
+  filter: (params: Record<string, any> | string | URLSearchParams) => Promise<any>
   reset: () => void
 }
 
 export interface ListFetchOptions {
-  params?: Record<string, any>
+  /** a query string or `URLSearchParams` is read into an object (`params.value`) */
+  params?: Record<string, any> | string | URLSearchParams
   group?: string | null
   url?: string | null
   renderer?: string
@@ -77,7 +78,7 @@ export interface TreeFetchInstance {
   next: () => Promise<any>
   /** loads every remaining page of both lists */
   nextAll: () => Promise<any>
-  filter: (params: Record<string, any>) => Promise<any>
+  filter: (params: Record<string, any> | string | URLSearchParams) => Promise<any>
   /** switch to another parent node, keeping the other params */
   open: (parententry: string) => Promise<any>
   reset: () => void

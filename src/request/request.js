@@ -41,6 +41,23 @@ function toSearchParams(params) {
 }
 
 /**
+ * List params as a plain object, the form filter()/reset()/next() spread and edit.
+ * A query string or `URLSearchParams` is read once (a repeated key becomes an array);
+ * an object spread would split a string into characters and drop URLSearchParams entries.
+ */
+function toParamsObject(params) {
+  if (typeof params !== "string" && !(params instanceof URLSearchParams)) return { ...params }
+  const qs = new URLSearchParams(params)
+  // fromEntries defines own properties: a key "__proto__" stays a key and cannot set the prototype
+  return Object.fromEntries(
+    [...new Set(qs.keys())].map((key) => {
+      const values = qs.getAll(key)
+      return [key, values.length > 1 ? values : values[0]]
+    })
+  )
+}
+
+/**
  * Build a ViUR request URL: `[/lang]/<renderer>[/<version>]/<controller>/<endpoint>`.
  *
  * `version` is optional and orthogonal to `renderer`. Omit it to hit the
@@ -113,6 +130,13 @@ async function fetchSkeyToken(renderer) {
   }
 }
 
+/** A failed cache lookup is a miss: thrown in beforeFetch it would skip VueUse's catch/finally
+ *  and leave the request loading for good. */
+function cacheLookupFailed(error) {
+  console.warn("[request] cache lookup failed", error)
+  return null
+}
+
 async function executeAndThrow(fetchResult, executeImpl) {
   try {
     await executeImpl()
@@ -159,7 +183,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
     const structure = ref({})
     const cursor = ref("")
     const orders = ref([])
-    const params = ref({ ...initialParams })
+    const params = ref(toParamsObject(initialParams))
     let _isNext = false
     // Bumped by execute()/reset(). A request remembers the generation it started
     // in; once a newer one exists it must not write anymore. Aborting alone is
@@ -235,9 +259,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
           const extraHeaders = typeof headers === "function" ? headers() : headers
           if (extraHeaders) options.headers = { ...options.headers, ...extraHeaders }
           if (cached && !_isNext) {
-            const hit = await getCached(url, ttl).catch((error) => {
-              throw error
-            })
+            const hit = await getCached(url, ttl).catch(cacheLookupFailed)
             if (hit) {
               data.value = hit.data ?? hit.skellist ?? hit
               cursor.value = hit.meta?.cursor ?? hit.cursor ?? ""
@@ -282,9 +304,10 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
           data.value = _isNext ? data.value.concat(list) : list
           if (cached && !_isNext) {
             const entityKeys = list.map((s) => s.key).filter(Boolean)
-            await setCached(ctx.url ?? listUrl.value, responseData, entityKeys).catch((error) => {
-              throw error
-            })
+            // the server already answered: a failing cache must not turn that into an error
+            await setCached(ctx.url ?? listUrl.value, responseData, entityKeys).catch((error) =>
+              console.warn("[request] cache update failed", error)
+            )
           }
           ctx.data = data.value
           return ctx
@@ -409,7 +432,7 @@ function createControllerListFetch({ all = false, secure = false } = {}) {
     }
 
     function filter(newParams) {
-      params.value = newParams
+      params.value = toParamsObject(newParams)
       return execute()
     }
 
@@ -449,7 +472,7 @@ export function useTreeFetch(
   controller,
   { params: initialParams = {}, parententry = null, all = false, ...listOptions } = {}
 ) {
-  const baseParams = { ...initialParams }
+  const baseParams = toParamsObject(initialParams)
   if (parententry) baseParams.parententry = parententry
 
   const listFetch = all ? useListFetchAll : useListFetch
@@ -513,7 +536,7 @@ export function useTreeFetch(
   }
 
   function filter(newParams) {
-    const { skelType: _, ...rest } = newParams
+    const { skelType: _, ...rest } = toParamsObject(newParams)
     return _both((l) => l.filter({ ...rest, skelType: l === nodes ? "node" : "leaf" }))
   }
 
@@ -608,9 +631,7 @@ export function createControllerFetch({
             _cacheKey = qs ? `${base}?${qs}` : base
 
             if (cached) {
-              const hit = await getCached(_cacheKey, ttl).catch((error) => {
-                throw error
-              })
+              const hit = await getCached(_cacheKey, ttl).catch(cacheLookupFailed)
               if (hit) {
                 _cachedHit = hit
                 cancel()

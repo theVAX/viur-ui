@@ -1754,6 +1754,43 @@ describe("params given as a query string or URLSearchParams", () => {
   })
 })
 
+describe("a failing cache lookup counts as a miss", () => {
+  beforeEach(() => {
+    vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(() => {
+      throw new Error("IndexedDB broken")
+    })
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+  })
+
+  it("useListFetch loads from the server and finishes", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async () => jsonResponse({ skellist: [{ key: "n1" }], cursor: "", orders: [] }))
+    )
+    const list = useListFetch("items", { immediate: false, cached: true, ttl: 3600, structure: false })
+
+    await list.execute()
+
+    expect(list.data.value).toEqual([{ key: "n1" }])
+    expect(list.isFetching.value).toBe(false)
+    expect(list.error.value).toBeNull()
+  })
+
+  it("useViewFetch loads from the server and finishes", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async () => jsonResponse({ action: "view", values: { key: "k1" } }))
+    )
+    const view = useViewFetch("items", "/", { key: "k1" }, { cached: true, ttl: 3600, immediate: false })
+
+    await view.execute()
+
+    expect(view.data.value.data).toEqual({ key: "k1" })
+    expect(view.isFetching.value).toBe(false)
+    expect(view.error.value).toBeNull()
+  })
+})
+
 // ─── the account of the document ──────────────────────────────────────────────
 // The pinned account is module state: request layer and account module are loaded afresh per test.
 
